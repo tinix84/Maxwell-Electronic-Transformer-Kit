@@ -63,8 +63,12 @@ def _linear(method: str, harmonic: bool) -> dict:
 
 
 def write(mesh: MeshInfo, folder, mu_r: float, sigma: float, frequency: float = 0.0,
-          linear: str = "mumps") -> Path:
-    """Write case.sif for the magnetostatic (frequency 0) or harmonic problem."""
+          linear: str = "mumps", skin: bool = False) -> Path:
+    """Write case.sif for the magnetostatic (frequency 0) or harmonic problem.
+
+    ``skin``: the conductors are not solved inside; an impedance condition on
+    their surface stands for them.  It holds if they are several skin depths thick.
+    """
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     harmonic = frequency > 0
@@ -102,13 +106,17 @@ def write(mesh: MeshInfo, folder, mu_r: float, sigma: float, frequency: float = 
         "Variable": "AV[AV re:1 AV im:1]" if harmonic else "AV",
         "Nonlinear System Max Iterations": 1,
         **_linear(linear, harmonic),
+        # With the impedance condition, Elmer 26.2.1 scales the imposed 1 V wrongly
+        # when it reuses the factorised matrix: only the first turn comes out right.
+        **({"Linear System Scaling": "Logical False"} if skin else {}),
     }))
     solvers.append(elmer.Solver(sim, "derived fields", {
         "Equation": "MGDynamicsCalc",
         "Procedure": '"MagnetoDynamics" "MagnetoDynamicsCalcFields"',
         "Potential Variable": 'String "AV"',
         **({"Angular Frequency": sim.settings["Angular Frequency"]} if harmonic else {}),
-        "Calculate Current Density": "Logical True",
+        "Calculate Current Density": f"Logical {not skin}",
+        **({"Calculate Magnetic Vector Potential": "Logical True"} if skin else {}),
         "Calculate Nodal Fields": "Logical False",
         "Calculate Elemental Fields": "Logical True",
         **({} if harmonic else {"Impose Body Force Potential": "Logical True"}),
@@ -129,7 +137,7 @@ def write(mesh: MeshInfo, folder, mu_r: float, sigma: float, frequency: float = 
     air = elmer.Material(sim, "air", {"Relative Permeability": "Real 1.0"})
     core = elmer.Material(sim, "ferrite", {"Relative Permeability": f"Real {mu_r:.9g}"})
     metal = elmer.Material(sim, "conductor", {
-        "Relative Permeability": "Real 1.0", "Electric Conductivity": f"Real {sigma:.9g}"})
+        "Relative Permeability": "Real 1.0", "Electric Conductivity": f"Real {0 if skin else sigma:.9g}"})
 
     def body(name, number, material, equation, force=None):
         b = elmer.Body(sim, name, [number])
@@ -142,7 +150,7 @@ def write(mesh: MeshInfo, folder, mu_r: float, sigma: float, frequency: float = 
     source = None if harmonic else elmer.BodyForce(
         sim, "imposed potential", {"Electric Potential": 'Equals "Potential"'})
     for r in mesh.turns:
-        body(r.turn.name, r.body, metal, coil_eq, source)
+        body(r.turn.name, r.body, metal, None if skin else coil_eq, source)
 
     # Flux-parallel condition A x n = 0 on the outer boundary and mirror planes.
     flux_parallel = {"AV re {e}": "Real 0.0", "AV im {e}": "Real 0.0"} if harmonic else {"AV {e}": "Real 0.0"}
@@ -157,8 +165,14 @@ def write(mesh: MeshInfo, folder, mu_r: float, sigma: float, frequency: float = 
         else:
             start = {"Potential": pulse, "AV": "Real 0.0"}
             end = {"Potential": "Real 0.0", "AV": "Real 0.0"}
-        elmer.Boundary(sim, r.turn.name + "_start", [r.start], {**flux_parallel, **start})
-        elmer.Boundary(sim, r.turn.name + "_end", [r.end], {**flux_parallel, **end})
+        if skin:
+            elmer.Boundary(sim, r.turn.name + "_surface", [r.surface], {
+                "Layer Electric Conductivity": f"Real {sigma:.9g}", "Layer Relative Permeability": "Real 1.0"})
+            elmer.Boundary(sim, r.turn.name + "_start", [r.start_edge], start)
+            elmer.Boundary(sim, r.turn.name + "_end", [r.end_edge], end)
+        else:
+            elmer.Boundary(sim, r.turn.name + "_start", [r.start], {**flux_parallel, **start})
+            elmer.Boundary(sim, r.turn.name + "_end", [r.end], {**flux_parallel, **end})
     with contextlib.redirect_stdout(io.StringIO()):  # pyelmer reports every file it writes
         sim.write_startinfo(str(folder))
         sim.write_sif(str(folder))

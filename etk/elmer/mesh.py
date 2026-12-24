@@ -37,6 +37,7 @@ class MeshOptions:
     air_size: float | None = None  # None: largest core dimension / 4
     strip: float | None = None  # width of the surface strips in the conductors (skin effect)
     strip_ratio: float = 3.0
+    sheets: int = 1  # split flat conductors into this many layers of elements across the thin side
     scale: float = 1.0  # multiplies all sizes (used by the convergence loop)
     fillets: bool = True
     equal_area_wire: bool = False
@@ -48,6 +49,9 @@ class TurnRegion:
     body: int
     start: int
     end: int
+    surface: int  # faces towards air
+    start_edge: int  # outline of the start and end faces
+    end_edge: int
 
 
 @dataclass
@@ -122,7 +126,7 @@ def build(design: Design, folder, options: MeshOptions | None = None, gui: bool 
         occ.synchronize()
         lo, hi = _bounds(core)
 
-        built = windings.build_turns(design, o.equal_area_wire, o.strip, o.strip_ratio)
+        built = windings.build_turns(design, o.equal_area_wire, o.strip, o.strip_ratio, o.sheets)
         bobbin = windings.build_bobbin(design)
         occ.synchronize()
         solids = [v for _, vols in built for v in vols] + ([bobbin] if bobbin else [])
@@ -177,10 +181,16 @@ def build(design: Design, folder, options: MeshOptions | None = None, gui: bool 
         regions, used, faces = [], set(), iter(range(2, 10**6))
         for (turn, _), vols in zip(built, turn_v):
             start, end = _electrodes(vols, symmetry, window(design).y0, tol)
-            r = TurnRegion(turn, next(ids), next(faces), next(faces))
+            r = TurnRegion(turn, next(ids), *(next(faces) for _ in range(5)))
             gmsh.model.addPhysicalGroup(3, vols, r.body, turn.name)
             gmsh.model.addPhysicalGroup(2, start, r.start, turn.name + "_start")
             gmsh.model.addPhysicalGroup(2, end, r.end, turn.name + "_end")
+            inside = set(vols)
+            skin = [f for f, sides in owners.items() if len(inside & set(sides)) == 1 and f not in start + end]
+            gmsh.model.addPhysicalGroup(2, skin, r.surface, turn.name + "_surface")
+            for number, cut, name in ((r.start_edge, start, "_start_edge"), (r.end_edge, end, "_end_edge")):
+                outline = gmsh.model.getBoundary([(2, f) for f in cut], combined=True, oriented=False)
+                gmsh.model.addPhysicalGroup(1, [c for _, c in outline], number, turn.name + name)
             used |= set(start) | set(end)
             regions.append(r)
         gmsh.model.addPhysicalGroup(2, sorted(exterior - used), 1, "outer")

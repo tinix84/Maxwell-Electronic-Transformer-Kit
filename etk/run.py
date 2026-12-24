@@ -12,7 +12,7 @@
 #
 # This derivative work is not made, reviewed or endorsed by ANSYS.
 # --------------------------------------------------------------------------
-"""One analysis with Elmer, Maxwell or both, from the same design and settings."""
+"""One analysis with one or more solvers, from the same design and settings."""
 
 from __future__ import annotations
 
@@ -22,20 +22,20 @@ from .model import Design
 from .options import RunOptions
 from .report import Result, compare, save_design, write_reports
 
-SOLVERS = ("elmer", "maxwell")
+SOLVERS = ("elmer", "elmer2d", "maxwell")
 
 
 def run(design: Design, folder, solvers=("elmer",), options: RunOptions | None = None,
-        elmer=None, maxwell=None, log=print) -> dict[str, Result]:
+        elmer=None, maxwell=None, elmer2d=None, log=print) -> dict[str, Result]:
     """Analyse ``design`` and write the results to ``folder``/<solver>.
 
-    ``options`` applies to all solvers; ``elmer`` and ``maxwell`` take an
-    ElmerOptions and a MaxwellOptions object for settings of one solver only.
-    With both solvers, comparison.csv and comparison.png are written too.
+    ``options`` applies to all solvers; ``elmer``, ``elmer2d`` and ``maxwell`` take an
+    ElmerOptions, Elmer2DOptions and MaxwellOptions object for one solver only.
+    With several solvers, comparison.csv and comparison.png are written too.
     """
     unknown = set(solvers) - set(SOLVERS)
     if unknown or not solvers:
-        raise ValueError(f"solver must be one of {', '.join(SOLVERS)}, or both")
+        raise ValueError(f"solvers must be from {', '.join(SOLVERS)}")
     if design.winding is None or design.analysis is None:
         raise ValueError("the design needs a winding and an analysis setup")
     options = options or RunOptions()
@@ -48,6 +48,9 @@ def run(design: Design, folder, solvers=("elmer",), options: RunOptions | None =
         if name == "elmer":
             from .elmer import solve as backend
             own = elmer or backend.ElmerOptions()
+        elif name == "elmer2d":
+            from .elmer import planar as backend
+            own = elmer2d or backend.Elmer2DOptions()
         else:
             from .maxwell import solve as backend
             own = maxwell or backend.MaxwellOptions()

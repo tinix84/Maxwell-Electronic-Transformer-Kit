@@ -33,12 +33,13 @@ class ElementFields:
     data: dict[str, np.ndarray]
 
 
-def read(path) -> ElementFields:
+def arrays(path) -> dict[str, np.ndarray]:
+    """All data arrays of the file by their lower-case name."""
     raw = open(path, "rb").read()
     split = raw.index(b"<AppendedData")
     start = raw.index(b"_", split) + 1
     header = raw[:split].decode("ascii", "replace")
-    arrays = {}
+    out = {}
     for tag in re.findall(r"<DataArray[^>]*>", header):
         a = dict(re.findall(r'(\w+)="([^"]*)"', tag))
         at = start + int(a["offset"])
@@ -46,13 +47,18 @@ def read(path) -> ElementFields:
         dtype = np.dtype(_TYPES[a["type"]])
         values = np.frombuffer(raw, dtype, size // dtype.itemsize, at + 4)
         n = int(a.get("NumberOfComponents", 1))
-        arrays[a.get("Name", "points").lower()] = values.reshape(-1, n) if n > 1 else values
-    is_tet = arrays["types"] == 10
-    ends = arrays["offsets"][is_tet]
-    corner = arrays["connectivity"][ends[:, None] - np.arange(4, 0, -1)]
+        out[a.get("Name", "points").lower()] = values.reshape(-1, n) if n > 1 else values
+    return out
+
+
+def read(path) -> ElementFields:
+    a = arrays(path)
+    is_tet = a["types"] == 10
+    ends = a["offsets"][is_tet]
+    corner = a["connectivity"][ends[:, None] - np.arange(4, 0, -1)]
     skip = {"types", "offsets", "connectivity", "geometryids", "points"}
-    data = {k: v[corner] for k, v in arrays.items() if k not in skip}
-    return ElementFields(arrays["points"][corner], arrays["geometryids"][is_tet], data)
+    data = {k: v[corner] for k, v in a.items() if k not in skip}
+    return ElementFields(a["points"][corner], a["geometryids"][is_tet], data)
 
 
 def tet_volumes(points: np.ndarray) -> np.ndarray:

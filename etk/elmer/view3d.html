@@ -153,7 +153,7 @@ function render(){queued=false;const px=Math.min(devicePixelRatio||1,2),w=Math.r
  if($("arrows").checked)for(const[p,m]of P.cuts){const q=planes[p==="cutX"?0:1];if(!q.id.length)continue;gl.useProgram(arr.p);gl.bindVertexArray(av);attr(q.at,3,3,gl.FLOAT,false,1);attr(q.re,4,3,gl.FLOAT,false,1);attr(q.im,5,3,gl.FLOAT,false,1);gl.uniformMatrix4fv(arr.u.M,false,mat);gl.uniform3fv(arr.u.mir,mir(m));gl.uniform3fv(arr.u.eye,eye);const t=S.phase*Math.PI/180;gl.uniform2f(arr.u.ph,Math.cos(t),Math.sin(t));gl.uniform1f(arr.u.unit,G.arrowSize);gl.uniform1f(arr.u.top,tB);gl.uniform4f(arr.u.col,.05,.05,.06,1);gl.drawArraysInstanced(gl.TRIANGLES,0,shape.length/3,q.id.length)}
  if(S.core==="glass"){gl.depthMask(false);for(const m of P.copies)fill("core",m,.13,0,[...ink,1]);gl.depthMask(true);for(const m of P.copies)wire("core",m,"sharp",.5)}
  const a=amps(),z=S.scale==="log";
- for(const[id,name,t,u]of[["legB","Flux density |B|",tB*a,v=>eng(v,"T")],["legJ","Current density |J|",tJ*a,jUnit]]){const e=$(id);e.children[0].textContent=name;e.children[2].children[0].textContent=z?u(t/1000):"0";e.children[2].children[1].textContent=u(t)}}
+ for(const[id,name,t,u]of[["legB","Flux density |B|",tB*a,v=>eng(v,"T")],["legJ",D.frames[S.frame].surface?"|J| at the surface":"Current density |J|",tJ*a,jUnit]]){const e=$(id);e.children[0].textContent=name;e.children[2].children[0].textContent=z?u(t/1000):"0";e.children[2].children[1].textContent=u(t)}}
 
 // Pointer
 const pts=new Map;let moved=0;

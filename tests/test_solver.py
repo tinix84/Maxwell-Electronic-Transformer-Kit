@@ -68,6 +68,20 @@ def test_the_two_current_evaluations_agree(foil_result):
     assert max(foil_result[1].details["current_check"].values()) < 1e-8
 
 
+@needs_elmer
+def test_surface_impedance_against_theory(tmp_path):
+    """Elmer 26.2 gives a wrong field for all turns but the first if this case is set up carelessly."""
+    d = foil.design()
+    r = run(d, tmp_path, options=RunOptions(frequencies=[1e6], max_passes=1), elmer=ElmerOptions(save_fields=False),
+            log=lambda *_: None)["elmer"]
+    assert any("surface impedance" in n for n in r.notes)
+    assert max(r.details["current_check"].values()) < 1e-6
+    row = terminal_table(r)[-1]
+    resistance, leakage = foil.theory(d, 1e6)
+    assert row["Rsc_pri_sec_ohm"] == pytest.approx(resistance, rel=0.05)
+    assert row["Lleak_pri_sec_H"] == pytest.approx(leakage, rel=0.05)
+
+
 def test_silent_mumps_failure_is_detected(tmp_path, monkeypatch):
     """Elmer 26.2 prints the MUMPS error, returns a zero field and finishes normally."""
     def fake(folder, _):

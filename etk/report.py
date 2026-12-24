@@ -138,7 +138,7 @@ def plot(results: list[Result], path) -> None:
         panels.append((f"leakage L referred to {names[0]}, H", [("leakage", f"Lleak_{tag}_H")]))
     fig, axes = plt.subplots(1, len(panels), figsize=(4.4 * len(panels), 3.4), layout="constrained")
     for ax, (title, curves) in zip(axes, panels):
-        for r, line in zip(results, ("-", "--")):
+        for r, line in zip(results, ("-", "--", ":")):
             rows = [row for row in terminal_table(r) if row["frequency_Hz"] > 0]
             for k, (label, key) in enumerate(curves):
                 text = f"{label}, {r.solver}" if len(results) > 1 else label

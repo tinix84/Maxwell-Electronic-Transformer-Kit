@@ -175,7 +175,7 @@ class Viewer:
                 "arrowRe": _pack(vectors.real, "<f4"),
                 "arrowIm": _pack(np.imag(vectors) if np.iscomplexobj(vectors) else np.zeros(vectors.shape), "<f4"),
             })
-        self.frames.append({"frequency": m.frequency, "cases": cases})
+        self.frames.append({"frequency": m.frequency, "surface": m.surface, "cases": cases})
 
     def write(self, path, result: Result) -> None:
         d = self.design

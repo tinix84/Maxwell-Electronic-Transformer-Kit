@@ -22,8 +22,6 @@ import os
 import sys
 import tempfile
 
-import __builtin__
-
 import stand_in
 
 script, values, output = sys.argv[1:4]

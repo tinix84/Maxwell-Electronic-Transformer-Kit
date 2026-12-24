@@ -80,7 +80,7 @@ def theory(d: Design, f: float):
 def main() -> None:
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "etk_validation")
     d = design()
-    freqs = [20e3, 100e3, 300e3]
+    freqs = [20e3, 100e3, 300e3, 1e6, 3e6, 10e6]
     result = run(d, out, options=RunOptions(frequencies=freqs), elmer=ElmerOptions(save_fields=False))["elmer"]
     rows = terminal_table(result)
     print(f"\n{'frequency':>10} {'R model':>10} {'R theory':>10} {'diff':>7} {'Llk model':>10} {'Llk theory':>10} {'diff':>7}")

@@ -112,10 +112,17 @@ def _outline(turn: Turn, equal_area: bool):
     return [(r * math.cos(2 * math.pi * i / n), r * math.sin(2 * math.pi * i / n)) for i in range(n)]
 
 
-def _cells(turn: Turn, equal_area: bool, strip: float | None, ratio: float):
+def _cells(turn: Turn, equal_area: bool, strip: float | None, ratio: float, sheets: int = 1):
     """Polygons that tile the cross-section, finer towards the conductor surface."""
     outline = _outline(turn, equal_area)
-    if turn.segments is None:
+    if turn.segments is None and sheets > 1:
+        # Equal sheets across the thin side only.
+        w, h = turn.width / 2, turn.height / 2
+        cuts = [2 * k / sheets - 1 for k in range(sheets + 1)]
+        flat = turn.width >= turn.height
+        cells = [[(-w, a * h), (w, a * h), (w, b * h), (-w, b * h)] if flat else
+                 [(a * w, -h), (b * w, -h), (b * w, h), (a * w, h)] for a, b in zip(cuts, cuts[1:])]
+    elif turn.segments is None:
         xs = [x - turn.width / 2 for x in _graded(turn.width, strip, ratio)]
         zs = [z - turn.height / 2 for z in _graded(turn.height, strip, ratio)]
         cells = [[(a, c), (b, c), (b, d), (a, d)] for a, b in zip(xs, xs[1:]) for c, d in zip(zs, zs[1:])]
@@ -145,13 +152,15 @@ def mean_turn_length(design: Design, turn: Turn) -> float:
     return len(MIRRORS[sym]) * sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
 
 
-def build_turns(design: Design, equal_area: bool = False, strip: float | None = None, ratio: float = 3.0):
+def build_turns(design: Design, equal_area: bool = False, strip: float | None = None, ratio: float = 3.0,
+                sheets: int = 1):
     """[(turn, volumes)] of the symmetry sector.
 
     With ``strip`` (mm) the cross-section is tiled into strips that start with
     this width at the surface and grow by ``ratio`` inwards.  The mesh then
     resolves skin and edge effects, while its elements stay long in the
-    direction of the current, where the field hardly changes.
+    direction of the current, where the field hardly changes.  ``sheets`` splits a
+    flat conductor across its thin side only, which meshes more easily.
     """
     win = window(design)
     st = _stations(win, SYMMETRY[design.core_type], polygon_sides(design.segment_angle))
@@ -162,7 +171,7 @@ def build_turns(design: Design, equal_area: bool = False, strip: float | None = 
             free = turn.width / 2 + design.winding.layers[turn.layer - 1].insulation
             if grown > free + 1e-9:
                 raise ValueError(f"layer {turn.layer}: the equal-area polygon is larger than wire plus insulation")
-        out.append((turn, [_loft(c, st) for c in _cells(turn, equal_area, strip, ratio)]))
+        out.append((turn, [_loft(c, st) for c in _cells(turn, equal_area, strip, ratio, sheets)]))
     return out
 
 

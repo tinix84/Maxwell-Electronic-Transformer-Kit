@@ -14,7 +14,7 @@
 # --------------------------------------------------------------------------
 """Command line: python -m etk {run,mesh,cores,materials} ...
 
-"run" analyses one design file with Elmer, Maxwell or both.
+"run" analyses one design file with Elmer in 3-D or 2-D, with Maxwell, or with several of them.
 """
 
 from __future__ import annotations
@@ -32,9 +32,16 @@ def _elmer_mesh_arguments(p):
     p.add_argument("--conductor-size", type=float, help="element size on the conductors, mm")
     p.add_argument("--air-size", type=float, help="largest element size in air, mm")
     p.add_argument("--strip", type=float, help="width of the surface strips in the conductors, mm "
-                   "(default: 0.6 skin depths at the adaptive frequency if the conductors need it; 0: none)")
+                   "(default: chosen by the skin depth; 0: none)")
     p.add_argument("--equal-area-wire", action="store_true", help="give polygonal wires the copper area of round ones")
     p.add_argument("--no-fillets", action="store_true", help="leave out the edge radii of E and EI cores")
+
+
+def _solvers(text: str) -> tuple[str, ...]:
+    names = ("elmer", "maxwell") if text == "both" else tuple(text.split(","))
+    if set(names) - set(SOLVERS):
+        raise argparse.ArgumentTypeError(f"choose from {', '.join(SOLVERS)} or both")
+    return names
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -43,7 +50,8 @@ def _parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("run", help="analyse a design: L and R matrices, leakage, frequency sweep, fields")
     p.add_argument("tab", help="the kit's .tab parameter file")
-    p.add_argument("-s", "--solver", choices=(*SOLVERS, "both"), default="elmer", help="default: %(default)s")
+    p.add_argument("-s", "--solver", type=_solvers, default=("elmer",), metavar="NAME[,NAME]",
+                   help=f"{', '.join(SOLVERS)}, several with commas, or both = elmer,maxwell (default: elmer)")
     p.add_argument("-o", "--output", default="etk_out", help="result folder (default: %(default)s)")
     g = p.add_argument_group("both solvers (default: from the .tab file)")
     g.add_argument("-f", "--frequencies", nargs="+", type=tabfile.parse_frequency, metavar="F",
@@ -86,20 +94,24 @@ def _mesh_options(a):
 
 
 def _run(a) -> None:
-    solvers = SOLVERS if a.solver == "both" else (a.solver,)
-    elmer = maxwell = None
+    solvers = a.solver
+    elmer = maxwell = elmer2d = None
     if "elmer" in solvers:
         from .elmer.solve import ElmerOptions
 
         elmer = ElmerOptions(mesh=_mesh_options(a), max_tetrahedra=a.max_tets, primary_voltage=a.voltage,
                              save_fields=not a.no_fields, linear=a.linear, elmer=a.elmer)
+    if "elmer2d" in solvers:
+        from .elmer.planar import Elmer2DOptions
+
+        elmer2d = Elmer2DOptions(pictures=not a.no_fields, elmer=a.elmer)
     if "maxwell" in solvers:
         from .maxwell.solve import MaxwellOptions
 
         maxwell = MaxwellOptions(executable=a.maxwell, non_graphical=a.non_graphical, prepare_only=a.prepare,
                                  read_only=a.read, solve=not a.no_solve)
     options = RunOptions(frequencies=[] if a.static else a.frequencies, max_passes=a.passes, percent_error=a.error)
-    run(tabfile.load(a.tab), a.output, solvers, options, elmer, maxwell)
+    run(tabfile.load(a.tab), a.output, solvers, options, elmer, maxwell, elmer2d)
     print(f"results: {a.output}")
 
 

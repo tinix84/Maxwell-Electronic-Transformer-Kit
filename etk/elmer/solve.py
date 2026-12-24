@@ -46,7 +46,31 @@ def skin_depth(sigma: float, f: float) -> float:
     return 1e3 / math.sqrt(math.pi * f * post.MU0 * sigma)
 
 
-def _notes(design: Design, o: ElmerOptions, freqs, sigma) -> list[str]:
+def conductor_model(design: Design, freqs, sigma: float) -> tuple[list[float], list[float], dict]:
+    """(frequencies with the conductors meshed, frequencies with a surface impedance, mesh settings).
+
+    A mesh resolves conductors up to about 3 skin depths.  Beyond that the current
+    flows in a thin layer and the impedance of the surface describes it well; for round
+    wires, whose surface is curved, only from about 8 skin depths on.
+    The limits come from validation/foil_in_closed_window.py.
+    """
+    layers = design.winding.layers
+    thin, thick = (g(min(l.width, l.height) for l in layers) for g in (min, max))
+    limit = 8.0 if layers[0].is_round else 3.0
+    meshed = [f for f in freqs if thin < limit * skin_depth(sigma, f)]
+    surface = [f for f in freqs if f not in meshed]
+    settings: dict = {}
+    if meshed:
+        ratio = thick / skin_depth(sigma, max(meshed))
+        if layers[0].is_round:
+            if ratio > 1.5:
+                settings["strip"] = 0.6 * skin_depth(sigma, max(meshed))
+        elif ratio > 1.5:
+            settings["sheets"] = 2 if ratio <= 2 else 3
+    return meshed, surface, settings
+
+
+def _notes(design: Design, o: ElmerOptions, meshed, surface, sigma) -> list[str]:
     notes = [f"winding does not fit the core: {p}" for p in rules.fit_problems(design)]
     layers = design.winding.layers
     if layers[0].is_round and not o.mesh.equal_area_wire:
@@ -54,14 +78,14 @@ def _notes(design: Design, o: ElmerOptions, freqs, sigma) -> list[str]:
         if deficit > 0.02:
             notes.append(f"the kit's polygonal wires have up to {100 * deficit:.0f} % less copper than round ones, so the "
                          "resistance is about as much too high (equal_area_wire corrects this)")
-    if freqs:
-        # Limits from validation/foil_in_closed_window.py.
-        thick = max(min(l.width, l.height) for l in layers)
-        element, limit = (o.mesh.strip, 0.75) if o.mesh.strip else (thick, 1.5)
-        coarse = [f for f in freqs if element > limit * skin_depth(sigma, f)]
+    if surface:
+        notes.append(f"from {surface[0]:.4g} Hz the conductors are represented by their surface impedance")
+    thick = max(min(l.width, l.height) for l in layers)
+    if not o.mesh.strip:
+        coarse = [f for f in meshed if thick > 2 * skin_depth(sigma, f)]
         if coarse:
-            notes.append(f"from {coarse[0]:.4g} Hz the mesh is coarse for the skin depth (surface element {element:.3g} mm); "
-                         "the AC resistance there is an estimate, typically up to 20 % off")
+            notes.append("the AC resistance is up to 10 % too high at " + ", ".join(f"{f:.4g} Hz" for f in coarse)
+                         + ", where the conductors are 2 to 3 skin depths thick")
     return notes
 
 
@@ -79,12 +103,10 @@ def solve(design: Design, folder, common: RunOptions, options: ElmerOptions, log
     material = library.load_core_material(a.core_material)
     sigma = library.coil_conductivity(a.coil_material)
     freqs = common.resolve_frequencies(design)
-    delta = skin_depth(sigma, a.frequency)
-    thick = max(min(l.width, l.height) for l in design.winding.layers)
-    if o.mesh.strip is None and freqs and thick > 1.5 * delta:
-        # As in the kit, the "adaptive frequency" decides how fine the mesh is.
-        o = replace(o, mesh=replace(o.mesh, strip=0.6 * delta))
-    notes = _notes(design, o, freqs, sigma)
+    meshed, surface, settings = conductor_model(design, freqs, sigma)
+    if o.mesh.strip is None and o.mesh.sheets == 1:
+        o = replace(o, mesh=replace(o.mesh, **settings))
+    notes = _notes(design, o, meshed, surface, sigma)
     for n in notes:
         log(f"note: {n}")
     turns = rules.layout(design)
@@ -143,12 +165,13 @@ def solve(design: Design, folder, common: RunOptions, options: ElmerOptions, log
     keep(dc, folder / "fields_dc.vtu")
     for f in freqs:
         sub = folder / f"ac_{f:.0f}Hz"
-        case.write(info, sub, material.mu(f), sigma, f, linear=o.linear)
+        case.write(info, sub, material.mu(f), sigma, f, linear=o.linear, skin=f in surface)
         files = runner.solve(sub, o.elmer)
-        m = post.harmonic(files, info, material.mu(f), sigma, f, dc)
+        evaluate = post.harmonic_skin if f in surface else post.harmonic
+        m = evaluate(files, info, material.mu(f), sigma, f, dc)
         _remove(files)
         checks[f"{f:g} Hz"] = m.check
-        if m.check > 1e-6:
+        if m.check > (1e-4 if f in surface else 1e-6):
             raise runner.ElmerError(f"{f:g} Hz: two evaluations of the winding currents differ by {m.check:.1e}; "
                                     "the field solution is not usable")
         z = circuit.equal_sharing(m.z, parts)

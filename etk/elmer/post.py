@@ -61,6 +61,7 @@ class Solution(TurnMatrix):
     fields: Fields | None = None
     check: float = 0.0  # relative mismatch of the two current evaluations
     unit_e: np.ndarray | None = field(default=None, repr=False)  # static only
+    surface: bool = False  # the current density is the one at the conductor surface
 
 
 def _geometry(mesh: MeshInfo, first: vtu.ElementFields, mu_r: float):
@@ -119,6 +120,98 @@ def harmonic(files, mesh: MeshInfo, mu_r: float, sigma: float, frequency: float,
     return Solution(frequency, z.real, z.imag / w, unit, check)
 
 
+@dataclass
+class _Skin:
+    """Triangles between conductors and their surroundings."""
+
+    element: np.ndarray  # tetrahedron on the outer side
+    corner: np.ndarray  # (triangles, 3): its corners on the triangle
+    turn: np.ndarray
+    area: np.ndarray
+    normal: np.ndarray
+    gradient: np.ndarray  # (triangles, 3, 3) of the three nodal functions in the surface
+    inner: np.ndarray  # tetrahedron on the conductor side
+    node: np.ndarray  # (triangles, 3): node numbers
+
+
+_FACES = np.array([[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2]])
+
+
+def _skin(points: np.ndarray, body: np.ndarray, mesh: MeshInfo) -> tuple[_Skin, np.ndarray]:
+    _, cells = nodes(points)
+    turn = np.full(len(cells), -1)
+    for k, t in enumerate(mesh.turns):
+        turn[body == t.body] = k
+    faces = np.sort(cells[:, _FACES].reshape(-1, 3), axis=1)
+    order = np.lexsort(faces.T[::-1])
+    same = (faces[order][1:] == faces[order][:-1]).all(axis=1)
+    a, b = order[:-1][same], order[1:][same]
+    a, b = np.concatenate([a, b]), np.concatenate([b, a])
+    keep = (turn[a // 4] < 0) & (turn[b // 4] >= 0)
+    a, b = a[keep], b[keep]
+    element, corner = a // 4, _FACES[a % 4]
+    p = points[element[:, None], corner]
+    n = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+    double = np.linalg.norm(n, axis=1)
+    n /= double[:, None]
+    # Gradient of the nodal function of corner i: normal x opposite edge / (2 area).
+    gradient = np.stack([np.cross(n, p[:, (i + 2) % 3] - p[:, (i + 1) % 3]) for i in range(3)], axis=1) / double[:, None, None]
+    node = cells[element[:, None], corner]
+    return _Skin(element, corner, turn[b // 4], double / 2, n, gradient, b // 4, node), cells
+
+
+def harmonic_skin(files, mesh: MeshInfo, mu_r: float, sigma: float, frequency: float, dc: Solution) -> Solution:
+    """Like ``harmonic`` for conductors that are represented by the impedance of their surface.
+
+    With the surface impedance Zs = (1 + j) / (sigma delta) and E = -j w A - grad V:
+        Y_mn = int E_m.E_n / Zs dS + j w int nu B_m.B_n dV   (outside the conductors).
+    The current also follows from I_m = -int grad V_m . E_n / Zs dS on turn m.
+    """
+    first = vtu.read(files[0])
+    if first.points.shape != dc.fields.points.shape or not np.allclose(first.points, dc.fields.points):
+        raise ValueError("the static and the harmonic run must use the same mesh")
+    volume, nu, cond = _geometry(mesh, first, mu_r)
+    s, cells = _skin(first.points, first.body, mesh)
+    n, w = len(files), 2 * math.pi * frequency
+    y_surface = sigma * math.sqrt(2 / (w * MU0 * sigma)) / (1 + 1j)
+    root = np.linalg.cholesky((np.ones((3, 3)) + np.eye(3)) / 12).T
+    b, e, xe, slope = [], [], [], []
+    for f in files:
+        d = vtu.read(f).data
+        b.append((d["magnetic flux density re e"] + 1j * d["magnetic flux density im e"]).mean(axis=1))
+        a = (d["magnetic vector potential re e"] + 1j * d["magnetic vector potential im e"])[s.element[:, None], s.corner]
+        v = (d["av re"] + 1j * d["av im"])[s.element[:, None], s.corner]
+        a -= np.einsum("tcj,tj->tc", a, s.normal)[..., None] * s.normal[:, None]
+        grad = np.einsum("tc,tcj->tj", v, s.gradient)
+        field_ = -1j * w * a - grad[:, None]
+        e.append(field_)
+        slope.append(grad)
+        xe.append((np.einsum("ab,tbj->taj", root, field_) * np.sqrt(s.area)[:, None, None]).ravel())
+    b, e, xe = np.array(b), np.array(e), np.array(xe)
+    b[:, cond] = 0  # no field inside
+    xb = (b * np.sqrt(volume * nu)[None, :, None]).reshape(n, -1)
+    y = y_surface * (xe @ xe.T) + 1j * w * (xb @ xb.T)
+    direct = np.array([-np.einsum("tj,ntj,t->n", slope[m] * (s.turn == m)[:, None], e.mean(axis=2), s.area)
+                       for m in range(n)]) * y_surface
+    check = float(abs(y - direct).max() / abs(y).max())
+    z_sector = np.linalg.inv(y)
+    z_sector = 0.5 * (z_sector + z_sector.T)
+    z = mesh.sectors * z_sector
+    # For display: density at the surface, averaged at the nodes of the conductors.
+    count = cells.max() + 1
+    weight = np.repeat(s.area, 3)
+    total = np.maximum(np.bincount(s.node.ravel(), weight, count), 1e-300)
+    j = np.empty((n, cond.sum(), 4, 3), complex)
+    for k in range(3):
+        for m in range(n):
+            q = sigma * e[m, :, :, k].ravel() * weight
+            nodal = (np.bincount(s.node.ravel(), q.real, count) + 1j * np.bincount(s.node.ravel(), q.imag, count)) / total
+            j[m, :, :, k] = nodal[cells[cond]]
+    unit = Fields(first.points, first.body, volume,
+                  np.tensordot(z_sector.T, b, axes=1), np.tensordot(z_sector.T, j, axes=1), cond)
+    return Solution(frequency, z.real, z.imag / w, unit, check, surface=True)
+
+
 def superpose(m: Solution, currents) -> tuple[np.ndarray, np.ndarray]:
     """B in all elements and J in the conductor elements for given turn currents."""
     i = np.asarray(currents)
@@ -154,6 +247,6 @@ def save_fields(m: Solution, mesh: MeshInfo, currents: dict[str, np.ndarray], pa
         j[f.conductor] = j_cond.mean(axis=1)
         for suffix, part in parts:
             data[f"B{suffix} {name}"] = [np.concatenate([part(b) * r for r in mirrors]).astype(np.float32)]
-            data[f"J{suffix} {name}"] = [np.concatenate([part(j) * r * r.prod() for r in mirrors]).astype(np.float32)]
+            data[f"{'surface ' if m.surface else ''}J{suffix} {name}"] = [np.concatenate([part(j) * r * r.prod() for r in mirrors]).astype(np.float32)]
     meshio.Mesh(np.concatenate([points * r for r in mirrors]), [("tetra", np.concatenate(all_cells))],
                 cell_data=data).write(path)
