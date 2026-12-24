@@ -144,7 +144,7 @@ class UDMExtension(IUDMExtension):
         #MyUDMUtils.SetPartAttributes(TopCore,"EP_Core_Top", "ferrite", 0xa52a2a, funcLib, "EP_Core_Top")
         CreateWdg = self._GetParamValueByName('WdgStatus')
         if CreateWdg == 1:
-            if self.DrawWdg(DimD2,DimD3,(DimD5/2)+TAirGap,DimD6,DimD7,funcLib) == 0:
+            if self.DrawWdg(DimD2,DimD3,(DimD5/2)+TAirGap,DimD6,DimD7,SAng,funcLib) == 0:
                 funcLib.AddMessage(MessageSeverity.ErrorMessage, "Winding creation failed. Please check your inputs")
                 return False
         MyUDMUtils.CopyParamsToSendBackToApplication(self._udmParamList, updatedParams)
@@ -348,7 +348,7 @@ class UDMExtension(IUDMExtension):
             
         return       
  
-    def DrawWdg(self,DimD2,DimD3,DimD5,DimD6,DimD7,SAngfuncLib):
+    def DrawWdg(self,DimD2,DimD3,DimD5,DimD6,DimD7,SAng,funcLib):
         MNumLayers = self._GetParamValueByName('No. of Layers')
         MLSpacing = self._GetParamValueByName('Layer Spacing')
         MTopMargin = self._GetParamValueByName('Top Margin')
