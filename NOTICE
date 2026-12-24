@@ -1,0 +1,25 @@
+The folders etk, examples, tests and validation are a derivative work of the "Electronic Transformer Kit" for ANSYS Maxwell
+(ElectronicTransformerModel.py and CoreUDM, version "Maxwell R16.1-2015.1", 17 June 2015).
+
+The header of ElectronicTransformerModel.py reads:
+
+    Copyright (c) 2015 by ANSYS Inc.  All rights reserved.
+
+    This source file may be used and distributed without restriction
+    provided that this copyright statement is not removed from the file
+    and that any derivative work contains this copyright notice.
+
+    Warranty
+    ANSYS Incorporation makes no warranty of any kind with regard to the
+    use of this Software, either expressed or implied, including, but not
+    limited to the fitness for a particular purpose.
+
+Every source file in these folders keeps that notice.  No text of the kit's help documents
+(CoreUDM/Help) was copied: they carry a different notice that prohibits
+unauthorised distribution or duplication.
+
+ANSYS, Maxwell and Simplorer are trademarks of ANSYS, Inc.  This work is
+not made, reviewed or endorsed by ANSYS.
+
+Third-party programs used at run time, not included here: gmsh, pyelmer and
+Elmer FEM.  Each has its own licence.

@@ -1,0 +1,6 @@
+__pycache__/
+*.egg-info/
+.pytest_cache/
+etk_out/
+etk_validation/
+etd44_out/

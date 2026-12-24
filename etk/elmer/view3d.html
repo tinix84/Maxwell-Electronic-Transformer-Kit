@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Transformer field view</title>
+<meta name="claude:search" content="Interactive 3-D view of a finite-element transformer solution. Shows flux density on the core and current density on the turns as colours, with flux arrows on a cut through the model. The viewer rotates the model, cuts it open, picks frequency and load case, and reads values with the pointer. Similar to field overlays in Maxwell or ParaView.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#16171a);--panel:light-dark(#f1efec,#212327);--ink:light-dark(#1b1c1f,#f0eeeb);--dim:light-dark(#5b5d63,#a9abb2);--line:light-dark(#d5d2cd,#3a3d43);--accent:light-dark(#a34e12,#f0985a);--on:light-dark(#ffffff,#16171a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.45 "Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif;display:grid;grid-template-columns:minmax(0,1fr) 316px;overflow:hidden}
+#stage{position:relative;overflow:hidden}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab;outline-offset:-3px}
+canvas:active{cursor:grabbing}
+#head{position:absolute;left:20px;top:16px;right:20px;pointer-events:none}
+h1{font-size:26px;line-height:1.1;margin:0;font-weight:650}
+#head p{margin:4px 0 0;color:var(--dim);font-size:14px}
+#probe{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);border-radius:6px;padding:6px 10px;font-size:13px;line-height:1.35;white-space:nowrap}
+#legends{position:absolute;left:20px;bottom:18px;display:flex;gap:28px;pointer-events:none;flex-wrap:wrap}
+.legend{width:200px;font-size:13px}
+.legend i{display:block;height:12px;border-radius:3px;margin:4px 0 3px;background:linear-gradient(90deg,#30123b,#4458cb,#3e9bfe,#18d5cc,#46f783,#aefa37,#e1dc37,#fda531,#ef5a11,#c42502,#7a0402)}
+.legend div{display:flex;justify-content:space-between;color:var(--dim);font-variant-numeric:tabular-nums}
+aside{background:var(--panel);padding:16px 18px;overflow-y:auto;display:grid;gap:15px;align-content:start}
+fieldset{border:0;margin:0;padding:0}
+legend,label.t{display:block;padding:0;font-weight:600;margin-bottom:6px;font-size:14px}
+.seg{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--bg)}
+.seg button{border:0;background:none;color:inherit;font:inherit;font-size:14px;min-height:40px;padding:4px 6px;cursor:pointer;border-left:1px solid var(--line)}
+.seg button:first-child{border-left:0}
+.seg button[aria-pressed=true]{background:var(--accent);color:var(--on);font-weight:600}
+select,input[type=number]{width:100%;min-height:40px;font:inherit;font-size:16px;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:4px 10px}
+input[type=range]{width:100%;accent-color:var(--accent);height:28px;margin:0}
+.check{display:flex;gap:10px;align-items:center;min-height:34px;cursor:pointer}
+.check input{width:18px;height:18px;accent-color:var(--accent);margin:0}
+.row{display:flex;align-items:center;gap:10px}
+.row output{flex:none;min-width:48px;text-align:end;font-variant-numeric:tabular-nums}
+.play{flex:none;min-height:40px;min-width:62px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:inherit;font:inherit;font-size:14px;cursor:pointer}
+dl{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 12px;margin:0;font-size:14px}
+dt{color:var(--dim)}dd{margin:0;text-align:end;font-weight:600;font-variant-numeric:tabular-nums}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#fail{position:absolute;inset:0;display:grid;place-content:center;padding:24px;text-align:center}
+[hidden]{display:none!important}
+@media(max-width:860px){body{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(300px,56%) minmax(0,1fr)}
+#head{left:16px;top:12px}h1{font-size:21px}#head p{font-size:13px}#legends{left:16px;bottom:10px;gap:16px}.legend{width:min(150px,40vw)}
+aside{grid-template-columns:repeat(auto-fit,minmax(250px,1fr))}}
+</style>
+</head>
+<body>
+<main id="stage">
+<canvas id="view" tabindex="0" aria-label="3-D model. Drag to rotate, scroll to zoom, drag with the right button to pan. Arrow keys rotate, plus and minus zoom."></canvas>
+<div id="head"><h1></h1><p></p></div>
+<div id="legends"><div class="legend" id="legB"><b></b><i></i><div><span></span><span></span></div></div><div class="legend" id="legJ"><b></b><i></i><div><span></span><span></span></div></div></div>
+<div id="probe" hidden></div>
+<div id="fail" hidden>This view needs WebGL 2, which this browser does not offer.<br>The .vtu files beside it open in ParaView.</div>
+</main>
+<aside>
+<fieldset><legend>Model</legend><div class="seg" id="cut"></div></fieldset>
+<div><label class="t" for="case">Load case</label><select id="case"></select></div>
+<div><label class="t" for="freq">Frequency</label><div class="row"><input id="freq" type="range" min="0" step="1"><output id="freqOut"></output></div></div>
+<dl id="figures"></dl>
+<fieldset><legend>Core</legend><div class="seg" id="core"></div></fieldset>
+<fieldset><legend>Show</legend>
+<label class="check"><input type="checkbox" id="turns" checked>Turns, coloured by current density</label>
+<label class="check"><input type="checkbox" id="arrows" checked>Flux arrows on the cut</label>
+<label class="check"><input type="checkbox" id="mesh">Mesh</label></fieldset>
+<div id="phaseBox"><label class="t" for="phase">Phase of the arrows</label><div class="row"><button class="play" id="play" type="button">Play</button><input id="phase" type="range" min="0" max="360" step="1" value="0"><output id="phaseOut"></output></div></div>
+<fieldset><legend>Colour scale</legend><div class="seg" id="scale"></div>
+<div class="row" style="margin-top:8px"><label for="top">Top</label><input id="top" type="range" min="-20" max="10" step="1" value="0"><output id="topOut"></output></div></fieldset>
+<div><label class="t" for="amps">Current in the first winding, A peak</label><input id="amps" type="number" min="0" step="any" value="1"></div>
+<fieldset><legend>Look from</legend><div class="seg" id="look"></div></fieldset>
+</aside>
+<script>
+"use strict";
+{
+const D=/*DATA*/null;
+const $=i=>document.getElementById(i),G=D.geometry;
+const raw=(s,T)=>{const b=atob(s),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return new T(u.buffer)};
+const V=raw(G.vertices,Float32Array),R=raw(G.regions,Uint16Array),I={},A=raw(G.arrows,Float32Array),AP=raw(G.arrowPlanes,Uint8Array);
+for(const k in G.index)I[k]=raw(G.index[k],Uint32Array);
+const quarter=D.symmetry==="quarter",nA=AP.length;
+const S={cut:quarter?"quarter":"half",kase:D.frames[0].cases.length>1?1:0,frame:Math.max(0,D.frames.findIndex(f=>f.frequency===1e5)),core:"field",scale:"lin",phase:0,top:0};
+if(D.frames[S.frame].frequency===0&&D.frames.length>1)S.frame=1;
+$("head").children[0].textContent=D.title;$("head").children[1].textContent=D.subtitle;
+document.title=D.title;
+
+const eng=(v,u)=>{if(!(Math.abs(v)>0))return"0 "+u;const e=Math.max(-4,Math.min(3,Math.floor(Math.log10(Math.abs(v))/3+1e-9))),x=v/1000**e;return(Math.abs(x)>=100?x.toFixed(0):Math.abs(x)>=10?x.toFixed(1):x.toFixed(2))+" "+"pnµm kMG"[e+4].trim()+u};
+const fq=f=>f?eng(f,"Hz").replace(/\.0+(?= )|(\.\d*?)0+(?= )/,"$1"):"DC";
+const jUnit=v=>{const x=v/1e6;return(x>=100?x.toFixed(0):x>=10?x.toFixed(1):x.toFixed(2))+" A/mm²"};
+
+const cv=$("view"),gl=cv.getContext("webgl2",{antialias:true,alpha:true,premultipliedAlpha:true});
+if(!gl){$("fail").hidden=false}else{
+const prog=(v,f)=>{const p=gl.createProgram();for(const[t,s]of[[gl.VERTEX_SHADER,v],[gl.FRAGMENT_SHADER,f]]){const h=gl.createShader(t);gl.shaderSource(h,"#version 300 es\nprecision highp float;\n"+s);gl.compileShader(h);if(!gl.getShaderParameter(h,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(h));gl.attachShader(p,h)}gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));const u={};for(let i=gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);i--;){const n=gl.getActiveUniform(p,i).name;u[n]=gl.getUniformLocation(p,n)}return{p,u}};
+const TURBO=`vec3 turbo(float x){vec4 a=vec4(1.,x,x*x,x*x*x);vec2 b=a.zw*a.z;
+return clamp(vec3(dot(a,vec4(.13572138,4.6153926,-42.66032258,132.13108234))+dot(b,vec2(-152.94239396,59.28637943)),dot(a,vec4(.09140261,2.19418839,4.84296658,-14.18503333))+dot(b,vec2(4.27729857,2.82956604)),dot(a,vec4(.1066733,12.64194608,-60.58204836,110.36276771))+dot(b,vec2(-89.90310912,27.34824973))),0.,1.);}
+uniform int logs;float level(float v){v=max(v,0.);return clamp(logs==1?1.+log(max(v,1e-9))/6.9077553:v,0.,1.);}`;
+const surf=prog(`layout(location=0)in vec3 p;layout(location=1)in float s;layout(location=2)in float r;uniform mat4 M;uniform vec3 mir;uniform vec2 gain;out float v;out vec3 w;
+void main(){w=p*mir;v=s*(r>1.5?gain.y:gain.x);gl_Position=M*vec4(w,1.);}`,TURBO+`in float v;in vec3 w;uniform vec3 eye;uniform float alpha,flatLight;uniform vec4 plain;uniform vec3 ca,cb,mir;out vec4 o;
+void main(){if(any(lessThan(w*mir,ca))||any(greaterThan(w*mir,cb)))discard;vec3 n=normalize(cross(dFdx(w),dFdy(w)));vec3 e=normalize(eye);float l=mix(.5+.5*abs(dot(n,normalize(e+vec3(.25,-.15,.55)))),1.,flatLight);vec3 c=plain.a>0.?plain.rgb:turbo(level(v));o=vec4(c*l*alpha,alpha);}`);
+const line=prog(`layout(location=0)in vec3 p;uniform mat4 M;uniform vec3 mir;void main(){gl_Position=M*vec4(p*mir,1.);gl_Position.z-=.0006*gl_Position.w;}`,`uniform vec4 col;out vec4 o;void main(){o=vec4(col.rgb*col.a,col.a);}`);
+const arr=prog(`layout(location=0)in vec3 q;layout(location=3)in vec3 at;layout(location=4)in vec3 re;layout(location=5)in vec3 im;uniform mat4 M;uniform vec3 mir,eye;uniform vec2 ph;uniform float unit,top;out float v;
+void main(){vec3 f=re*ph.x-im*ph.y;float m=length(f);v=m/top;vec3 d=m>0.?f/m:vec3(0,0,1);float k=unit*(.35+.95*sqrt(min(v,1.)));vec3 a=normalize(cross(d,abs(d.z)<.9?vec3(0,0,1):vec3(1,0,0))),b=cross(d,a);
+vec3 w=(at+(d*(q.z-.5)+(a*q.x+b*q.y))*k)*mir+normalize(eye)*unit*.25;gl_Position=m/top<.004?vec4(2.,2.,2.,1.):M*vec4(w,1.);}`,`in float v;uniform vec4 col;out vec4 o;void main(){o=col;}`);
+const buf=(d,t=gl.ARRAY_BUFFER,u=gl.STATIC_DRAW)=>{const b=gl.createBuffer();gl.bindBuffer(t,b);gl.bufferData(t,d,u);return b};
+const attr=(b,l,n,t=gl.FLOAT,norm=false,div=0)=>{gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,n,t,norm,0,0);gl.vertexAttribDivisor(l,div)};
+// Edges of the surface triangles; "sharp" ones outline the bodies.
+const edges=ix=>{const m=new Map,N=V.length/3,key={},pt=i=>{const k=V[3*i].toFixed(4)+","+V[3*i+1].toFixed(4)+","+V[3*i+2].toFixed(4);return key[k]??(key[k]=i)};
+ for(let t=0;t<ix.length;t+=3){const c=[ix[t],ix[t+1],ix[t+2]].map(pt),q=c.map(i=>[V[3*i],V[3*i+1],V[3*i+2]]),a=[0,1,2].map(k=>q[1][k]-q[0][k]),b=[0,1,2].map(k=>q[2][k]-q[0][k]);let n=[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];const l=Math.hypot(...n)||1;n=n.map(x=>x/l);
+  for(let e=0;e<3;e++){const i=c[e],j=c[(e+1)%3],k=Math.min(i,j)*N+Math.max(i,j),o=m.get(k);if(o)o.push(n);else m.set(k,[n])}}
+ const all=[],sharp=[];for(const[k,ns]of m){const i=Math.floor(k/N),j=k%N;all.push(i,j);if(ns.length!==2||Math.abs(ns[0][0]*ns[1][0]+ns[0][1]*ns[1][1]+ns[0][2]*ns[1][2])<.9)sharp.push(i,j)}
+ return{all:new Uint32Array(all),sharp:new Uint32Array(sharp)}};
+const vb=buf(V),rb=buf(R),sb=buf(new Uint16Array(R.length),gl.ARRAY_BUFFER,gl.DYNAMIC_DRAW),parts={};
+for(const k in I){const e=edges(I[k]);parts[k]={n:I[k].length,ib:buf(I[k],gl.ELEMENT_ARRAY_BUFFER),all:e.all.length,ab:buf(e.all,gl.ELEMENT_ARRAY_BUFFER),sharp:e.sharp.length,eb:buf(e.sharp,gl.ELEMENT_ARRAY_BUFFER)}}
+const vao=gl.createVertexArray();gl.bindVertexArray(vao);attr(vb,0,3);attr(sb,1,1,gl.UNSIGNED_SHORT,true);attr(rb,2,1,gl.UNSIGNED_SHORT);
+const shape=[];{const n=8,ring=(r,z,i)=>[r*Math.cos(2*Math.PI*i/n),r*Math.sin(2*Math.PI*i/n),z];for(let i=0;i<n;i++){const a=ring(.05,0,i),b=ring(.05,0,i+1),c=ring(.05,.6,i),d=ring(.05,.6,i+1),e=ring(.15,.6,i),f=ring(.15,.6,i+1);shape.push(...a,...b,...c,...c,...b,...d,...e,...f,0,0,1)}}
+const av=gl.createVertexArray();gl.bindVertexArray(av);attr(buf(new Float32Array(shape)),0,3);
+const planes=[0,1].map(ax=>{const id=[...AP.keys()].filter(i=>AP[i]===ax);return{id,at:buf(new Float32Array(id.flatMap(i=>[...A.subarray(3*i,3*i+3)]))),re:gl.createBuffer(),im:gl.createBuffer()}});
+gl.bindVertexArray(null);
+
+// Camera
+const lo=G.box[0],hi=G.box[1],size=[0,1,2].map(k=>Math.max(Math.abs(lo[k]),Math.abs(hi[k]))),mid=[D.mirrors.some(m=>m[0]<0)?0:(lo[0]+hi[0])/2,D.mirrors.some(m=>m[1]<0)?0:(lo[1]+hi[1])/2,(lo[2]+hi[2])/2],ext=Math.hypot(...size);
+const C={az:-.95,el:.5,zoom:1,pan:[0,0]};
+const mul=(a,b)=>{const o=new Float32Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++)for(let k=0;k<4;k++)o[c*4+r]+=a[k*4+r]*b[c*4+k];return o};
+let mat,eye,basis;
+const camera=()=>{const w=cv.clientWidth,h=cv.clientHeight,ce=Math.cos(C.el),se=Math.sin(C.el),d=[ce*Math.cos(C.az),ce*Math.sin(C.az),se],r=[-Math.sin(C.az),Math.cos(C.az),0],u=[-se*Math.cos(C.az),-se*Math.sin(C.az),ce],dist=ext*4.2,f=1/Math.tan(.21),asp=w/h,fit=Math.min(1,asp*1.05)*.92*C.zoom;eye=d;basis={r,u,d,w,h,f:f*fit,dist};
+ const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],near=ext*.4,far=ext*9;
+ const view=new Float32Array([r[0],u[0],d[0],0,r[1],u[1],d[1],0,r[2],u[2],d[2],0,-dot(r,mid)+C.pan[0],-dot(u,mid)+C.pan[1],-dot(d,mid)-dist,1]);
+ const F=f*fit,pr=new Float32Array([F/asp,0,0,0,0,F,0,0,0,0,(near+far)/(near-far),-1,0,0,2*near*far/(near-far),0]);mat=mul(pr,view)};
+
+// What is drawn for each cut: [part, mirror signs]
+const plan=()=>{const all=D.mirrors;if(S.cut==="full")return{copies:all,cuts:[]};
+ if(D.symmetry==="half_x")return{copies:[[1,1]],cuts:[["cutX",[1,1]]]};if(D.symmetry==="half_y")return{copies:[[1,1]],cuts:[["cutY",[1,1]]]};
+ if(S.cut==="half")return{copies:[[1,1],[-1,1]],cuts:[["cutY",[1,1]],["cutY",[-1,1]]]};
+ return{copies:[[1,1],[-1,1],[-1,-1]],cuts:[["cutY",[1,1]],["cutX",[1,-1]]]}};
+const kase=()=>D.frames[S.frame].cases[S.kase];
+let gain=[1,1],values;
+const load=()=>{const c=kase();values=raw(c.values,Uint16Array);gl.bindBuffer(gl.ARRAY_BUFFER,sb);gl.bufferSubData(gl.ARRAY_BUFFER,0,values);
+ const re=raw(c.arrowRe,Float32Array),im=raw(c.arrowIm,Float32Array);for(const p of planes){const pick=s=>new Float32Array(p.id.flatMap(i=>[...s.subarray(3*i,3*i+3)]));gl.bindBuffer(gl.ARRAY_BUFFER,p.re);gl.bufferData(gl.ARRAY_BUFFER,pick(re),gl.DYNAMIC_DRAW);gl.bindBuffer(gl.ARRAY_BUFFER,p.im);gl.bufferData(gl.ARRAY_BUFFER,pick(im),gl.DYNAMIC_DRAW)}};
+const css=n=>{const e=document.createElement("i");e.style.color=`var(${n})`;document.body.append(e);const c=getComputedStyle(e).color.match(/[\d.]+/g).slice(0,3).map(x=>x/255);e.remove();return c};
+let ink=[0,0,0];
+const amps=()=>{const v=parseFloat($("amps").value);return v>=0?v:1};
+let queued=false;const draw=()=>{if(!queued){queued=true;requestAnimationFrame(render)}};
+function render(){queued=false;const px=Math.min(devicePixelRatio||1,2),w=Math.round(cv.clientWidth*px),h=Math.round(cv.clientHeight*px);if(!w||!h)return;if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}
+ camera();const c=kase(),k=10**(S.top/10),tB=c.topB*k,tJ=c.topJ*k;gain=[c.peakB/tB,c.peakJ/tJ];
+ gl.viewport(0,0,w,h);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(1,1);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.enable(gl.BLEND);
+ const P=plan(),mir=m=>[m[0],m[1],1];
+ const fill=(part,m,alpha,flat,plain)=>{gl.useProgram(surf.p);gl.bindVertexArray(vao);gl.uniformMatrix4fv(surf.u.M,false,mat);gl.uniform3fv(surf.u.mir,mir(m));gl.uniform2fv(surf.u.gain,gain);gl.uniform3fv(surf.u.eye,eye);gl.uniform1f(surf.u.alpha,alpha);gl.uniform1f(surf.u.flatLight,flat);gl.uniform4fv(surf.u.plain,plain||[0,0,0,0]);const cl=G.clip[part]||[[-1e9,-1e9,-1e9],[1e9,1e9,1e9]];gl.uniform3fv(surf.u.ca,cl[0]);gl.uniform3fv(surf.u.cb,cl[1]);gl.uniform1i(surf.u.logs,S.scale==="log"?1:0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,parts[part].ib);gl.drawElements(gl.TRIANGLES,parts[part].n,gl.UNSIGNED_INT,0)};
+ const wire=(part,m,which,a)=>{gl.useProgram(line.p);gl.bindVertexArray(vao);gl.uniformMatrix4fv(line.u.M,false,mat);gl.uniform3fv(line.u.mir,mir(m));gl.uniform4fv(line.u.col,[...ink,a]);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,which==="all"?parts[part].ab:parts[part].eb);gl.drawElements(gl.LINES,parts[part][which],gl.UNSIGNED_INT,0)};
+ const mesh=$("mesh").checked,tu=$("turns").checked;
+ for(const m of P.copies){if(tu){fill("turns",m,1,0);wire("turns",m,"sharp",.45);if(mesh)wire("turns",m,"all",.3)}
+  if(S.core==="field"){fill("core",m,1,0);wire("core",m,"sharp",.55);if(mesh)wire("core",m,"all",.25)}}
+ if(S.core!=="none"||tu)for(const[p,m]of P.cuts){fill(p,m,1,1);if(mesh)wire(p,m,"all",.3)}
+ if($("arrows").checked)for(const[p,m]of P.cuts){const q=planes[p==="cutX"?0:1];if(!q.id.length)continue;gl.useProgram(arr.p);gl.bindVertexArray(av);attr(q.at,3,3,gl.FLOAT,false,1);attr(q.re,4,3,gl.FLOAT,false,1);attr(q.im,5,3,gl.FLOAT,false,1);gl.uniformMatrix4fv(arr.u.M,false,mat);gl.uniform3fv(arr.u.mir,mir(m));gl.uniform3fv(arr.u.eye,eye);const t=S.phase*Math.PI/180;gl.uniform2f(arr.u.ph,Math.cos(t),Math.sin(t));gl.uniform1f(arr.u.unit,G.arrowSize);gl.uniform1f(arr.u.top,tB);gl.uniform4f(arr.u.col,.05,.05,.06,1);gl.drawArraysInstanced(gl.TRIANGLES,0,shape.length/3,q.id.length)}
+ if(S.core==="glass"){gl.depthMask(false);for(const m of P.copies)fill("core",m,.13,0,[...ink,1]);gl.depthMask(true);for(const m of P.copies)wire("core",m,"sharp",.5)}
+ const a=amps(),z=S.scale==="log";
+ for(const[id,name,t,u]of[["legB","Flux density |B|",tB*a,v=>eng(v,"T")],["legJ","Current density |J|",tJ*a,jUnit]]){const e=$(id);e.children[0].textContent=name;e.children[2].children[0].textContent=z?u(t/1000):"0";e.children[2].children[1].textContent=u(t)}}
+
+// Pointer
+const pts=new Map;let moved=0;
+cv.addEventListener("contextmenu",e=>e.preventDefault());
+cv.addEventListener("pointerdown",e=>{cv.setPointerCapture(e.pointerId);pts.set(e.pointerId,[e.clientX,e.clientY]);moved=0;$("probe").hidden=true});
+for(const n of["pointerup","pointercancel"])cv.addEventListener(n,e=>pts.delete(e.pointerId));
+const pan=(x,y)=>{const s=2*basis.dist/(basis.f*basis.h);C.pan[0]+=x*s;C.pan[1]-=y*s};
+cv.addEventListener("pointermove",e=>{const p=pts.get(e.pointerId);if(!p){probe(e);return}const dx=e.clientX-p[0],dy=e.clientY-p[1];
+ if(pts.size===2){const o=[...pts].find(x=>x[0]!==e.pointerId)[1],a=Math.hypot(p[0]-o[0],p[1]-o[1]),b=Math.hypot(e.clientX-o[0],e.clientY-o[1]);C.zoom=Math.min(20,Math.max(.4,C.zoom*b/(a||1)));pan(dx/2,dy/2)}
+ else if(e.buttons&2||e.shiftKey)pan(dx,dy);else{C.az-=dx*.008;C.el=Math.max(-1.55,Math.min(1.55,C.el+dy*.008))}
+ pts.set(e.pointerId,[e.clientX,e.clientY]);draw()});
+cv.addEventListener("pointerleave",()=>$("probe").hidden=true);
+cv.addEventListener("wheel",e=>{e.preventDefault();C.zoom=Math.min(20,Math.max(.4,C.zoom*Math.exp(-e.deltaY*.0012)));draw()},{passive:false});
+cv.addEventListener("keydown",e=>{const k={ArrowLeft:()=>C.az+=.1,ArrowRight:()=>C.az-=.1,ArrowUp:()=>C.el=Math.min(1.55,C.el+.1),ArrowDown:()=>C.el=Math.max(-1.55,C.el-.1),"+":()=>C.zoom*=1.15,"=":()=>C.zoom*=1.15,"-":()=>C.zoom/=1.15}[e.key];if(k){e.preventDefault();k();draw()}});
+// Value under the pointer: nearest triangle hit by the view ray
+let wait=false;
+const probe=e=>{if(wait)return;wait=true;requestAnimationFrame(()=>{wait=false;const b=cv.getBoundingClientRect(),x=(e.clientX-b.left)/b.width*2-1,y=1-(e.clientY-b.top)/b.height*2,B=basis;if(!B)return;const asp=B.w/B.h,dir=[0,1,2].map(k=>B.r[k]*x*asp/B.f+B.u[k]*y/B.f-B.d[k]),org=[0,1,2].map(k=>mid[k]+B.d[k]*B.dist-B.r[k]*C.pan[0]-B.u[k]*C.pan[1]);
+ let best=1e30,val=0,reg=0,at;const P=plan(),list=[];for(const m of P.copies){if($("turns").checked)list.push(["turns",m]);if(S.core==="field")list.push(["core",m])}list.push(...P.cuts);
+ for(const[p,m]of list){const ix=I[p],ox=org[0]*m[0],oy=org[1]*m[1],oz=org[2],dx=dir[0]*m[0],dy=dir[1]*m[1],dz=dir[2];
+  for(let t=0;t<ix.length;t+=3){const i=3*ix[t],j=3*ix[t+1],k=3*ix[t+2],ax=V[i],ay=V[i+1],az=V[i+2],ux=V[j]-ax,uy=V[j+1]-ay,uz=V[j+2]-az,vx=V[k]-ax,vy=V[k+1]-ay,vz=V[k+2]-az,qx=dy*vz-dz*vy,qy=dz*vx-dx*vz,qz=dx*vy-dy*vx,det=ux*qx+uy*qy+uz*qz;if(Math.abs(det)<1e-14)continue;const sx=ox-ax,sy=oy-ay,sz=oz-az,u=(sx*qx+sy*qy+sz*qz)/det;if(u<0||u>1)continue;const rx=sy*uz-sz*uy,ry=sz*ux-sx*uz,rz=sx*uy-sy*ux,v=(dx*rx+dy*ry+dz*rz)/det;if(v<0||u+v>1)continue;const s=(vx*rx+vy*ry+vz*rz)/det;if(s>0&&s<best){const cl=G.clip[p],h=[0,1,2].map(n=>(org[n]+dir[n]*s)*(m[n]??1));if(cl&&h.some((q,n)=>q<cl[0][n]||q>cl[1][n]))continue;best=s;const g=[ix[t],ix[t+1],ix[t+2]].map(n=>values[n]/65535);val=g[0]*(1-u-v)+g[1]*u+g[2]*v;reg=R[ix[t]];at=[0,1,2].map(n=>org[n]+dir[n]*s)}}}
+ const o=$("probe");if(best>1e29){o.hidden=true;return}const c=kase(),a=amps(),t=D.turns[reg-2];o.textContent="";const add=s=>{o.append(s,document.createElement("br"))};
+ add(reg>1?`${t.name}${t.winding?" ("+t.winding+")":""}: ${jUnit(val*c.peakJ*a)}`:`${reg?"Air":"Core"}: ${eng(val*c.peakB*a,"T")}`);o.append(`x ${at[0].toFixed(1)}, y ${at[1].toFixed(1)}, z ${at[2].toFixed(1)} mm`);o.hidden=false;
+ const r=$("stage").getBoundingClientRect(),px=e.clientX-r.left+16,py=e.clientY-r.top+16;o.style.left=Math.min(px,r.width-o.offsetWidth-8)+"px";o.style.top=Math.min(py,r.height-o.offsetHeight-8)+"px"})};
+
+// Controls
+const seg=(id,items,get,set)=>{const e=$(id);e.replaceChildren(...items.map(([v,t])=>{const b=document.createElement("button");b.type="button";b.textContent=t;b.onclick=()=>{set(v);mark();draw()};b.dataset.v=v;return b}));const mark=()=>{for(const b of e.children)b.setAttribute("aria-pressed",String(b.dataset.v===get()))};mark()};
+seg("cut",quarter?[["full","Complete"],["quarter","Quarter out"],["half","Half"]]:[["full","Complete"],["half","Half"]],()=>S.cut,v=>S.cut=v);
+seg("core",[["field","|B|"],["glass","Glass"],["none","Hidden"]],()=>S.core,v=>S.core=v);
+seg("scale",[["lin","Linear"],["log","Log, 3 decades"]],()=>S.scale,v=>S.scale=v);
+const views={iso:[-.95,.5],front:[-Math.PI/2,0],side:[0,0],top:[-Math.PI/2,1.55]};
+seg("look",[["iso","Corner"],["front","Front"],["side","Side"],["top","Top"]],()=>Object.keys(views).find(k=>Math.abs(views[k][0]-C.az)<1e-6&&Math.abs(views[k][1]-C.el)<1e-6)||"",v=>{[C.az,C.el]=views[v];C.pan=[0,0];C.zoom=1});
+$("case").replaceChildren(...D.frames[0].cases.map((c,i)=>new Option(c.name,i,false,i===S.kase)));
+$("case").onchange=e=>{S.kase=+e.target.value;load();draw()};
+const fr=$("freq");fr.max=D.frames.length-1;fr.value=S.frame;
+const frame=()=>{const f=D.frames[S.frame].frequency;$("freqOut").textContent=fq(f);fr.setAttribute("aria-valuetext",fq(f));$("phaseBox").hidden=!f;if(!f){S.phase=0;stop()}$("figures").replaceChildren(...D.figures[S.frame].flatMap(([n,v,u])=>{const a=document.createElement("dt"),b=document.createElement("dd");a.textContent=n;b.textContent=eng(v,u);return[a,b]}))};
+fr.oninput=()=>{S.frame=+fr.value;frame();load();draw()};
+let timer=0;const showPhase=()=>{$("phase").value=S.phase;$("phaseOut").textContent=Math.round(S.phase)+"°"};
+const stop=()=>{cancelAnimationFrame(timer);timer=0;$("play").textContent="Play";showPhase()};
+$("play").onclick=()=>{if(timer)return stop();let last;$("play").textContent="Stop";const step=t=>{if(last)S.phase=(S.phase+(t-last)*.12)%360;last=t;showPhase();draw();timer=requestAnimationFrame(step)};timer=requestAnimationFrame(step)};
+$("phase").oninput=e=>{stop();S.phase=+e.target.value;showPhase();draw()};
+const top=()=>{S.top=+$("top").value;$("topOut").textContent="× "+(10**(S.top/10)).toPrecision(2);draw()};$("top").oninput=top;
+for(const i of["turns","arrows","mesh"])$(i).onchange=draw;$("amps").oninput=draw;
+const theme=()=>{ink=css("--ink");draw()};new MutationObserver(theme).observe(document.documentElement,{attributes:true,attributeFilter:["data-theme"]});matchMedia("(prefers-color-scheme:dark)").addEventListener("change",theme);
+const ro=new ResizeObserver(draw);ro.observe(cv);
+frame();showPhase();top();load();theme();
+}
+}
+</script>
+</body>
+</html>
