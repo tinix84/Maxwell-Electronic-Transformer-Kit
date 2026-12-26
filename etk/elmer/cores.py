@@ -22,12 +22,16 @@ Curved faces are polygonal with the kit's segmentation angle.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 import gmsh
 
 from ..library import core_dim_count
 from ..model import Design
-from ..rules import check_dimensions
+from ..rules import check_dimensions, window
+
+# Cores with a round leg in the middle.
+ROUND = ("RM", "PQ", "P", "PH", "ETD", "EC", "EQ", "ER")
 
 # Mirror planes that contain the winding axis.  "quarter": x = 0 and y = 0;
 # "half_x": only x = 0 (model keeps x >= 0); "half_y": only y = 0.
@@ -249,3 +253,55 @@ def build(design: Design, fillets: bool = True) -> list[tuple[int, int]]:
     else:
         half = _round_leg_half(design, gc, gs, t, n)
     return half + _mirror_z(half)
+
+
+# --- slices, for the 2-D model -------------------------------------------
+
+
+@dataclass
+class RoundCore:
+    """Rings with the same cross-sections as the core (all in mm)."""
+
+    hole: float
+    leg: float
+    wall_in: float
+    wall_out: float
+    open_yoke: float  # radius of the yoke where there is no outer leg
+    share: float  # of the circumference with an outer leg
+
+
+def round_core(design: Design) -> RoundCore:
+    """Measure the core that the 3-D model uses."""
+    win, d = window(design), design.d
+    half = d(4) / 2 if design.core_type in ("P", "RM", "PQ") else d(4)
+    started = not gmsh.isInitialized()
+    if started:
+        gmsh.initialize(interruptible=False)
+    gmsh.option.setNumber("General.Terminal", 0)
+    gmsh.model.add("slices")
+    try:
+        occ = gmsh.model.occ
+        core = build(design)
+
+        def cut(dim, tag):
+            parts, _ = occ.intersect([(dim, tag)], core, removeObject=True, removeTool=False)
+            return sum(occ.getMass(*p) for p in parts)
+
+        big, side, yoke = 2 * max(design.dims), 0.75 * win.z_max, (win.z_max + half + design.gap / 2) / 2
+        if design.gap_location != 3:
+            yoke = (win.z_max + half) / 2
+        area = cut(2, occ.addDisk(0, 0, side, big, big))
+        leg = cut(2, occ.addDisk(0, 0, side, (win.leg_x / 2 + win.r_outer) / 2, (win.leg_x / 2 + win.r_outer) / 2))
+        plate = cut(2, occ.addDisk(0, 0, yoke, big, big))
+        ring = 1.02 * win.r_outer
+        share = cut(1, occ.addCircle(0, 0, side, ring)) / (2 * math.pi * ring)
+        hole = d(6) / 2 if design.core_type in ("P", "PH", "RM") else 0.0
+        wall_out = math.sqrt(win.r_outer**2 + (area - leg) / (math.pi * share))
+        rest = plate - share * math.pi * (wall_out**2 - hole**2)
+        inner = math.sqrt(leg / math.pi + hole**2)
+        open_yoke = inner if share > 0.999 else math.sqrt(max(rest / (math.pi * (1 - share)) + hole**2, inner**2))
+        return RoundCore(hole, inner, win.r_outer, wall_out, open_yoke, share)
+    finally:
+        gmsh.model.remove()
+        if started:
+            gmsh.finalize()

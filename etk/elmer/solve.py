@@ -26,7 +26,7 @@ from .. import circuit, library, rules
 from ..model import Design
 from ..options import RunOptions
 from ..report import Result
-from . import case, loss, mesh as meshing, post, runner, windings
+from . import case, cuts, loss, mesh as meshing, post, runner, windings
 from .cores import SYMMETRY, polygon_sides
 from .view3d import Viewer
 
@@ -153,10 +153,17 @@ def solve(design: Design, folder, common: RunOptions, options: ElmerOptions, log
             log(f"note: {notes[-1]}")
     info, dc = kept
 
-    matrices, losses, checks = [circuit.TurnMatrix(0.0, dc.r, dc.l)], [], {}
+    matrices, losses, checks, split = [circuit.TurnMatrix(0.0, dc.r, dc.l)], [], {}, []
+    inside = cuts.region(design) if len(parts) > 1 else None
     viewer = Viewer(design, info, names) if o.save_fields else None
 
     def keep(m: post.Solution, path) -> None:
+        if inside:
+            current = cuts.shorted(m, parts, len(turns))
+            split.append(cuts.split(m, info, inside, current, material.mu(m.frequency), sigma))
+            planes = cuts.mirror_planes(m, info, design, current)
+            if o.save_fields and planes:
+                cuts.save(folder / f"cuts_{m.frequency:.0f}Hz.npz", planes)
         if viewer:
             sets = _current_sets(m, parts, len(turns), names)
             viewer.add(m, sets)
@@ -198,6 +205,7 @@ def solve(design: Design, folder, common: RunOptions, options: ElmerOptions, log
         "mesh_passes": history,
         "core_loss": losses,
         "current_check": checks,
+        "inside_and_outside": split,
     }
     result = Result("elmer", design, [t.name for t in turns], names, parts, matrices, notes, details)
     if viewer:

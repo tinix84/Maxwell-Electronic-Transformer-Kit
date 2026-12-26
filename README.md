@@ -124,10 +124,10 @@ The tool chooses the model of the conductors by the skin depth:
 | above 3 (round wires: 8) | impedance of the surface | up to 6 % |
 
 **Elmer 2-D against theory.** Layers from wall to wall of an ideal core
-(`tests/test_planar.py`): R within 0.4 % and leakage within 0.1 % from 100 kHz to 10 MHz.
+(`tests/test_planar.py`): R within 0.4 % and leakage within 0.1 % from 100 kHz to 10 MHz. Foils around a round leg
+in a closed core: within 1.2 % at 1 and 10 MHz.
 
-**Elmer 2-D against 3-D.** For the planar demo from DC to 10 MHz, leakage agrees within
-4 % and the short-circuit resistance within 11 %.
+**Elmer 2-D against 3-D.** See the next section.
 
 **Elmer against a data sheet.** The planar demo is E64/10/50 with PLT64/50/5:
 le = 69.7 mm and Ae = 519 mm²
@@ -155,11 +155,61 @@ Not covered: the state-space model for Simplorer. Use `impedance.csv`.
 
 ## The 2-D model
 
-`--solver elmer2d` handles E and EI cores with rectangular conductors. It solves two
-cross-sections and adds their impedances: the core window for the part of the turns
-inside the core, and a ring of equal circumference for the end turns in front of it.
-It resolves the skin layer at 10 MHz, which a 3-D mesh cannot, and has no errors from a
-coarse mesh. It ignores what happens where the turns leave the core.
+`--solver elmer2d` solves two cross-sections and adds their impedances, each for its
+share of the turn: one inside the core and one outside it. It handles
+
+- E and EI cores with rectangular conductors: the core window as a plane section, and a
+  ring of equal circumference for the end turns in front of the core;
+- RM, PQ, P, PH, ETD, EC, EQ and ER cores with any conductor: a ring with the outer legs
+  all around, and a ring without them.
+
+It resolves the skin layer at 10 MHz, which a 3-D mesh cannot. It ignores what happens
+where the turns leave the core. With a round leg, the inductance at open circuit is too
+high once the permeability is low (wire-wound demo: +19 % at 3 MHz, +41 % at 10 MHz against
+3-D). A likely cause is the ideal return path of the ring without outer legs. Of the round
+cores, only the RM demo was compared with 3-D; the others were only meshed.
+
+## 2-D against 3-D
+
+![Winding inside and outside the core, seen along the axis](docs/comparison/top_view.png)
+
+About half of the winding has no core around it. The 2-D result agrees with 3-D only
+because the outside part has its own section. In the planar demo that part carries about
+40 % of the leakage and of the resistance, in both models:
+
+![Resistance and leakage inside and outside the core](docs/comparison/planar_inside_outside.png)
+
+If the window section stands for the complete turn, as in a single 2-D drawing, the
+leakage comes out 15 to 19 % too high from 10 kHz to 10 MHz, and 20 to 24 % with a core
+half as deep:
+
+![Difference of the 2-D results from 3-D for five cases](docs/comparison/difference.png)
+
+| Case (difference from 3-D, 10 kHz to 10 MHz) | Leakage, two sections | Leakage, window only | R shorted, two sections | R shorted, window only |
+|:--|--:|--:|--:|--:|
+| Planar demo | 0 to +4 % | +15 to +19 % | −10 to +3 % | +1 to +21 % |
+| Planar, core half as deep | −2 to +3 % | +20 to +24 % | −13 to 0 % | +2 to +26 % |
+| Planar, layers interleaved | +2 to +6 % | +12 to +15 % | −12 to 0 % | −4 to +6 % |
+| Wire-wound demo | +9 to +20 % | +9 to +20 % | −27 to +5 % | −27 to +5 % |
+| Wire-wound, 18:9 turns, not interleaved | +4 to +18 % | +7 to +18 % | −28 to +3 % | −27 to +5 % |
+
+In the wire-wound demo both sections give the same leakage and resistance: the field
+between concentric layers does not reach the outer legs. Its difference from 3-D is mostly
+the 3-D mesh. With 0.1 to 0.2 mm between the wires, finer elements move 3-D towards 2-D
+(10 MHz, secondary shorted):
+
+| Model | Elements | R | Leakage |
+|:--|--:|--:|--:|
+| Wire-wound demo, 3-D | 50 260 | 570 mΩ | 87 nH |
+| 3-D, 0.7 mm elements at the wires | 80 194 | 476 mΩ | 92 nH |
+| 2-D | | 416 mΩ | 104 nH |
+| Same core, 3 turns per layer, 3-D | 18 864 | 165 mΩ | 26.2 nH |
+| 3-D, 0.4 mm elements at the wires | 60 890 | 139 mΩ | 29.1 nH |
+| 2-D | | 125 mΩ | 32.3 nH |
+
+`validation/compare_2d_3d.py` runs the cases and makes all pictures.
+[docs/comparison](docs/comparison) has the curves, the inside/outside split and the field
+maps of every case, and `comparison.csv` with all numbers.
 
 ## Limits of the Elmer models
 
@@ -168,10 +218,11 @@ coarse mesh. It ignores what happens where the turns leave the core.
 - **Ferrite above its useful range.** The kit has the real permeability only, for 3C15
   up to 8.7 MHz, and no loss angle. The last value is used beyond the table.
 - **High frequency in 3-D.** Resistance converges slowly near the edges of the
-  conductors; compare with the 2-D model.
+  conductors, and between round wires that almost touch: in the wire-wound demo it is
+  about 35 % above 2-D at 10 MHz. Prefer the 2-D model there.
 - **Kit geometry.** Round wires are polygons as in the kit. With 8 sides they have
   10 % less copper, so R is about 10 % high; `--equal-area-wire` corrects this, but
-  then the geometry differs from Maxwell.
+  then the geometry differs from Maxwell. The 2-D model always uses the kit's polygons.
 - **Linear ferrite**, no saturation and no DC bias. No core eddy currents.
 - **Resistance at 20 °C.** Rdc is up to 1 % low because of the mesh.
 - **Memory and time** per frequency (2 cores): 1.9 GB and 1 min for 27 000

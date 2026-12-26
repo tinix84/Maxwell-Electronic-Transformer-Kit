@@ -16,15 +16,22 @@
 
 import cmath
 import math
+import sys
+from pathlib import Path
 
 import gmsh
 import numpy as np
 import pytest
 
 from etk import RunOptions, circuit, library, rules, run, tabfile
-from etk.elmer import planar, runner
+from etk.elmer import cores, cuts, planar, runner, windings
 from etk.elmer.solve import conductor_model, skin_depth
 from etk.model import Analysis, Design, Group, Layer, Winding
+from etk.report import terminal_table
+
+sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "validation"), str(Path(__file__).resolve().parent)]
+import foil_in_closed_window as foil  # noqa: E402
+from test_mesh import wound  # noqa: E402
 
 try:
     runner.find("ElmerSolver")
@@ -108,9 +115,65 @@ def test_conductors_are_meshed_with_rectangles(section, first, tmp_path):
         gmsh.finalize()
 
 
-def test_round_wires_are_refused(tmp_path):
-    with pytest.raises(ValueError, match="E and EI cores"):
-        run(tabfile.load(library.data_dir() / "Demo_WireWound.tab"), tmp_path, ["elmer2d"], RunOptions())
+def test_cores_without_a_2d_model_are_refused(tmp_path):
+    d = tabfile.load(library.data_dir() / "Demo_WireWound.tab")
+    d.core_type = "U"
+    with pytest.raises(ValueError, match="the 2-D model covers"):
+        planar.build(d, "window", tmp_path, 0.05)
+
+
+def test_round_core_keeps_the_cross_sections():
+    d = tabfile.load(library.data_dir() / "Demo_WireWound.tab")
+    c = cores.round_core(d)
+    leg = 12 * (d.d(3) / 2) ** 2 * math.sin(math.radians(15))  # 24-sided
+    assert math.pi * c.leg**2 == pytest.approx(leg, rel=1e-3)
+    assert c.share == pytest.approx(0.5, abs=0.01)
+    assert c.leg < c.open_yoke < c.wall_in < c.wall_out
+
+
+@needs_elmer
+@pytest.mark.parametrize("section", planar.SECTIONS)
+def test_round_wires_dc_resistance(section, tmp_path):
+    d = tabfile.load(library.data_dir() / "Demo_WireWound.tab")
+    s = planar.build(d, section, tmp_path, 0.1, wall=0.5)
+    runner.convert_mesh(s.folder / "case.msh")
+    r = next(planar.solve_section(s, [0.0], library.load_core_material("3C15"), SIGMA))
+    for k, t in enumerate(rules.layout(d)):
+        assert r.r[k, k] == pytest.approx(rules.turn_length(d, t) * 1e3 / (SIGMA * windings.conductor_area(t)), rel=5e-3)
+
+
+@pytest.mark.parametrize("kind", cores.ROUND)
+def test_every_round_core_can_be_meshed(kind, tmp_path):
+    d = wound(kind, 1, False, "concentric")
+    assert 0 < cores.round_core(d).share < 1
+    for section in planar.SECTIONS:
+        assert planar.build(d, section, tmp_path / section, 0.05, wall=0.5).nodes > 1000
+
+
+@needs_elmer
+@pytest.mark.parametrize("f", [1e6, 1e7])
+def test_closed_ring_against_theory(f, tmp_path):
+    d = foil.design()
+    s = planar.build(d, "window", tmp_path, skin_depth(SIGMA, f) / 4)
+    assert s.share == pytest.approx(1)
+    runner.convert_mesh(s.folder / "case.msh")
+    ideal = library.CoreMaterial("ideal", np.array([0.0]), np.array([1e5]))
+    r = next(planar.solve_section(s, [f], ideal, SIGMA))
+    short = circuit.short_circuit(circuit.equal_sharing(r.z, circuit.branches(d, rules.layout(d), d.analysis.groups)), 0, 1)
+    resistance, leakage = foil.theory(d, f)
+    assert short.real == pytest.approx(resistance, rel=0.015)
+    assert short.imag / (2 * math.pi * f) == pytest.approx(leakage, rel=0.015)
+
+
+@needs_elmer
+def test_the_parts_inside_and_outside_add_up(tmp_path):
+    d = tabfile.load(library.data_dir() / "Demo_Planar.tab")
+    options = planar.Elmer2DOptions(first=0.05, pictures=False)
+    r = run(d, tmp_path, ["elmer2d"], RunOptions(frequencies=[1e5]), elmer2d=options)["elmer2d"]
+    for row, part in zip(terminal_table(r), r.details["inside_and_outside"]):
+        assert sum(part["R_ohm"].values()) == pytest.approx(row["Rsc_Primary_Secondary_ohm"], rel=1e-3)
+        assert sum(part["L_H"].values()) == pytest.approx(row["Lleak_Primary_Secondary_H"], rel=1e-2)
+    assert set(cuts.load(tmp_path / "elmer2d" / "cuts_100000Hz.npz")) == {"window", "end"}
 
 
 def test_the_conductor_model_follows_the_skin_depth():

@@ -134,6 +134,13 @@ def layout(design: Design) -> list[Turn]:
     return turns
 
 
+def turn_length(design: Design, t: Turn) -> float:
+    """Length of the middle of the conductor, mm."""
+    win = window(design)
+    around = math.pi * win.leg_x if win.leg == "round" else 2 * (win.leg_x + win.leg_y)
+    return around + 2 * math.pi * t.offset
+
+
 def fit_problems(design: Design) -> list[str]:
     """The kit's check that the winding fits the window (empty list: it fits)."""
     w, win = design.winding, window(design)

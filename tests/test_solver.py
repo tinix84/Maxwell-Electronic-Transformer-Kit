@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from etk import RunOptions, run
+from etk import circuit, RunOptions, run
 from etk.elmer import runner
 from etk.elmer.solve import ElmerOptions
 from etk.report import terminal_table
@@ -69,12 +69,25 @@ def test_the_two_current_evaluations_agree(foil_result):
 
 
 @needs_elmer
+def test_the_parts_inside_and_outside_add_up(foil_result):
+    _, r = foil_result
+    for m, part in zip(r.matrices[1:], r.details["inside_and_outside"][1:]):
+        short = circuit.short_circuit(circuit.equal_sharing(m.z, r.parts), 0, 1)
+        assert sum(part["R_ohm"].values()) == pytest.approx(short.real, rel=0.01)
+        assert sum(part["L_H"].values()) == pytest.approx(short.imag / (2 * np.pi * m.frequency), rel=0.01)
+        assert part["R_ohm"]["outside the core"] == 0  # a closed pot core
+
+
+@needs_elmer
 def test_surface_impedance_against_theory(tmp_path):
     """Elmer 26.2 gives a wrong field for all turns but the first if this case is set up carelessly."""
     d = foil.design()
     r = run(d, tmp_path, options=RunOptions(frequencies=[1e6], max_passes=1), elmer=ElmerOptions(save_fields=False),
             log=lambda *_: None)["elmer"]
     assert any("surface impedance" in n for n in r.notes)
+    part = r.details["inside_and_outside"][-1]
+    assert sum(part["R_ohm"].values()) == pytest.approx(terminal_table(r)[-1]["Rsc_pri_sec_ohm"], rel=1e-3)
+    assert sum(part["L_H"].values()) == pytest.approx(terminal_table(r)[-1]["Lleak_pri_sec_H"], rel=0.01)
     assert max(r.details["current_check"].values()) < 1e-6
     row = terminal_table(r)[-1]
     resistance, leakage = foil.theory(d, 1e6)

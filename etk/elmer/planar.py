@@ -12,17 +12,26 @@
 #
 # This derivative work is not made, reviewed or endorsed by ANSYS.
 # --------------------------------------------------------------------------
-"""Two-dimensional Elmer model of E and EI cores ("double 2-D").
+"""Two-dimensional Elmer model of transformers ("double 2-D").
 
-A turn around a rectangular leg has two kinds of surroundings, so two
-cross-sections are solved and their impedances added:
+A turn has two kinds of surroundings: core on all sides, and open air where the
+core does not cover it.  One cross-section is solved for each, and the impedances
+of both parts of the turn are added, because they are in series.
 
-window: plane x-z through the core window, for the two straight parts of the
-        turn inside the core.  They are 2 x D6 long.
-end:    the rest of the turn, in air in front of the core.  At the distance r
-        from the leg it is 2 x D3 + 2 pi r long.  That is the circumference of a
-        ring of radius r + D3 / pi, so this part is solved as a ring.  Current
-        and flux may then crowd on the short inner path, as they do in reality.
+Rectangular leg (E, EI):
+    window: plane x-z through the core window, for the straight parts of the turn
+            inside the core.  They are 2 x D6 long.
+    end:    the rest of the turn in front of the core.  At the distance r from the
+            leg it is 2 x D3 + 2 pi r long.  That is the circumference of a ring of
+            radius r + D3 / pi, so this part is solved as a ring.  Current and flux
+            may then crowd on the short inner path, as they do in reality.
+
+Round leg (RM, PQ, ETD, ...):
+    window: ring with the outer legs all around, for the share of the circumference
+            that they cover.
+    end:    ring without outer legs, for the remaining share.  In the real core the
+            flux of the leg passes to the outer legs through the yokes.  Here a
+            return path far away from the winding does this.
 
 The current flows normal to the section.  Turn n gets 1 V along its length l and
 all others 0 V, for one turn after the other:
@@ -50,12 +59,16 @@ from .. import circuit, library, rules
 from ..circuit import TurnMatrix
 from ..model import Design
 from ..options import RunOptions
-from ..report import Result
+from ..report import Result, terminal_table
 from ..tabfile import format_frequency
-from . import runner, vtu
+from . import cores, cuts, runner, vtu, windings
 
 MU0 = 4e-7 * math.pi
 SECTIONS = ("window", "end")
+UNSUPPORTED = ("the 2-D model covers E and EI cores with rectangular conductors, and RM, PQ, P, PH, ETD, EC, EQ and ER "
+               "cores")
+TITLES = {"window": "inside the core", "end": "outside the core"}
+RETURN_PERMEABILITY = 1e4  # of the far return path
 
 
 @dataclass
@@ -66,12 +79,42 @@ class Section:
     bodies: list[int]  # of the turns
     core: int
     air: int
-    length: float | None  # of the conductors, mm; None for the ring, where it is 2 pi x
+    back: int  # far return path
+    length: float | None  # of the conductors, mm; None for a ring, where it is 2 pi x
+    share: float  # of the circumference that this section stands for
+    leg: float  # x of the leg surface that the turns are placed from, mm
+    has_return: bool
     nodes: int = 0
 
 
 def supported(design: Design) -> bool:
-    return design.core_type in ("E", "EI") and not any(l.is_round for l in design.winding.layers)
+    if design.core_type in ("E", "EI"):
+        return not any(l.is_round for l in design.winding.layers)
+    return design.core_type in cores.ROUND
+
+
+def _round_boxes(design: Design, section: str, c: cores.RoundCore):
+    """(ferrite, far return path) as rectangles (x, z, dx, dz)."""
+    d, win = design.d, rules.window(design)
+    gc, gs, t = cores._gaps(design, False)
+    s = win.z_max
+    h = (d(4) / 2 if design.core_type in ("P", "RM", "PQ") else d(4)) + t
+    ferrite, back = [], []
+    for sign in (1, -1):
+        def box(x0, x1, z0, z1, where=ferrite):
+            where.append((x0, min(sign * z0, sign * z1), x1 - x0, z1 - z0))
+
+        box(c.hole, c.leg, t + gc, s)
+        if section == "window":
+            box(c.hole, c.wall_out, s, h)
+            box(c.wall_in, c.wall_out, t + gs, s)
+        else:
+            box(c.hole, c.open_yoke, s, h)
+            far, high, thick = 2.5 * c.wall_in, h + 1.5 * c.wall_in, 0.5 * c.wall_in
+            box(c.hole, c.open_yoke, h, high, back)
+            box(c.hole, far + thick, high, high + thick, back)
+            box(far, far + thick, 0, high, back)
+    return ferrite, back
 
 
 def _core_boxes(design: Design, section: str):
@@ -124,17 +167,48 @@ def _transfinite(x0, x1, z0, z1, blocks, first, inner, growth):
         mesh.setRecombine(2, surface)
 
 
+def _wire_blocks(t: rules.Turn, x: float):
+    """Trapezoids around an inner polygon: [corner points], the inner polygon last."""
+    outline = windings._outline(t, False)
+    outer, inner = [[(x + k * r, t.z + k * z) for r, z in outline] for k in (1.0, 0.45)]
+    n = len(outline)
+    return [[outer[i], outer[(i + 1) % n], inner[(i + 1) % n], inner[i]] for i in range(n)] + [inner]
+
+
+def _wire_mesh(t: rules.Turn, x: float, blocks, first, growth):
+    """Structured rings under the surface of a round wire, triangles in its middle."""
+    mesh = gmsh.model.mesh
+    for surface in blocks[:-1]:
+        for _, c in gmsh.model.getBoundary([(2, surface)], oriented=False):
+            ends = [gmsh.model.getValue(0, p, []) for _, p in gmsh.model.getBoundary([(1, c)], oriented=True)]
+            p, q = (math.dist((x, t.z), e[:2]) for e in ends)
+            if abs(p - q) < 1e-6:
+                mesh.setTransfiniteCurve(c, 4)
+                continue
+            n = math.ceil(math.log(1 + abs(p - q) * (growth - 1) / first) / math.log(growth) - 1e-6)
+            mesh.setTransfiniteCurve(c, max(n, 2) + 1, "Progression", growth if p > q else -growth)
+        mesh.setTransfiniteSurface(surface)
+        mesh.setRecombine(2, surface)
+
+
 def build(design: Design, section: str, folder, first: float, inner: float = 0.8, growth: float = 1.2,
           wall: float = 0.1) -> Section:
     """Mesh one section.  Element sizes in mm: ``first`` across the conductor surface, ``inner`` along
-    the conductors, ``wall`` on the core around the window."""
+    flat conductors, ``wall`` on the core around the window."""
     if not supported(design):
-        raise ValueError("the 2-D model covers E and EI cores with rectangular conductors")
+        raise ValueError(UNSUPPORTED)
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     win, turns = rules.window(design), rules.layout(design)
-    leg = win.leg_x / 2 if section == "window" else win.leg_x / math.pi
-    length = 2 * win.leg_y if section == "window" else None
+    if win.leg == "round":
+        shape = cores.round_core(design)
+        boxes, back = _round_boxes(design, section, shape)
+        leg, length = win.leg_x / 2, None
+        share = shape.share if section == "window" else 1 - shape.share
+    else:
+        boxes, back = _core_boxes(design, section), []
+        leg = win.leg_x / 2 if section == "window" else win.leg_x / math.pi
+        length, share = (2 * win.leg_y if section == "window" else None), 1.0
     started = not gmsh.isInitialized()
     if started:
         gmsh.initialize(interruptible=False)
@@ -142,29 +216,33 @@ def build(design: Design, section: str, folder, first: float, inner: float = 0.8
     gmsh.model.add("section")
     try:
         occ = gmsh.model.occ
-        boxes = _core_boxes(design, section)
-        core = [(2, occ.addRectangle(x, z, 0, dx, dz)) for x, z, dx, dz in boxes]
+        ferrite = [(2, occ.addRectangle(x, z, 0, dx, dz)) for x, z, dx, dz in boxes + back]
         blocks, frames = [], []
         for t in turns:
             x0, x1 = leg + t.offset - t.width / 2, leg + t.offset + t.width / 2
             z0, z1 = t.z - t.height / 2, t.z + t.height / 2
-            edge = min(0.5, t.width / 3)
-            xs, zs = [x0, x0 + edge, x1 - edge, x1], [z0, (z0 + z1) / 2, z1]
             frames.append((x0, x1, z0, z1))
-            blocks.append([(2, occ.addRectangle(a, c, 0, b - a, d - c))
-                           for a, b in zip(xs, xs[1:]) for c, d in zip(zs, zs[1:])])
-        right = max([x + dx for x, _, dx, _ in boxes] + [f[1] for f in frames])
-        lo, hi = min(b[1] for b in boxes), max(b[1] + b[3] for b in boxes)
+            if t.segments is None:
+                edge = min(0.5, t.width / 3)
+                xs, zs = [x0, x0 + edge, x1 - edge, x1], [z0, (z0 + z1) / 2, z1]
+                blocks.append([(2, occ.addRectangle(a, c, 0, b - a, d - c))
+                               for a, b in zip(xs, xs[1:]) for c, d in zip(zs, zs[1:])])
+            else:
+                blocks.append([(2, _polygon(p)) for p in _wire_blocks(t, leg + t.offset)])
+        every = boxes + back
+        right = max([x + dx for x, _, dx, _ in every] + [f[1] for f in frames])
+        lo, hi = min(b[1] for b in every), max(b[1] + b[3] for b in every)
         pad = library.region_padding()
         px, pz = 2 * right * pad, (hi - lo) * pad
         region = (2, occ.addRectangle(0, lo - pz, 0, right + px, hi - lo + 2 * pz))
         flat = [b for bs in blocks for b in bs]
-        _, children = occ.fragment([region], core + flat)
+        _, children = occ.fragment([region], ferrite + flat)
         occ.synchronize()
-        core_s = sorted({t for c in children[1:1 + len(core)] for _, t in c})
-        pieces = iter(children[1 + len(core):])
+        core_s = sorted({t for c in children[1:1 + len(boxes)] for _, t in c})
+        back_s = sorted({t for c in children[1 + len(boxes):1 + len(ferrite)] for _, t in c})
+        pieces = iter(children[1 + len(ferrite):])
         turn_s = [[t for _ in bs for _, t in next(pieces)] for bs in blocks]
-        taken = set(core_s) | {s for ss in turn_s for s in ss}
+        taken = set(core_s) | set(back_s) | {s for ss in turn_s for s in ss}
         air_s = sorted({t for _, t in gmsh.model.getEntities(2)} - taken)
 
         size = max(abs(x) for x in design.dims)
@@ -182,11 +260,19 @@ def build(design: Design, section: str, folder, first: float, inner: float = 0.8
         gmsh.option.setNumber("Mesh.MeshSizeMax", size / 20)
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
         gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
-        for f, ss in zip(frames, turn_s):
-            _transfinite(*f, ss, first, inner, growth)
+        structured = []
+        for t, f, ss in zip(turns, frames, turn_s):
+            if t.segments is None:
+                _transfinite(*f, ss, first, inner, growth)
+                structured += ss
+            else:
+                _wire_mesh(t, leg + t.offset, ss, first, growth)
+                structured += ss[:-1]
 
-        gmsh.model.addPhysicalGroup(2, core_s, 1, "core")
-        gmsh.model.addPhysicalGroup(2, air_s, 2, "air")
+        # Elmer numbers the bodies without gaps, so the optional one comes last.
+        for number, surfaces, name in ((1, core_s, "core"), (2, air_s, "air"), (3 + len(turns), back_s, "return")):
+            if surfaces:
+                gmsh.model.addPhysicalGroup(2, surfaces, number, name)
         bodies = []
         for k, (t, ss) in enumerate(zip(turns, turn_s), 3):
             gmsh.model.addPhysicalGroup(2, ss, k, t.name)
@@ -197,16 +283,22 @@ def build(design: Design, section: str, folder, first: float, inner: float = 0.8
         gmsh.model.mesh.generate(2)
         gmsh.model.mesh.setOrder(2)
         # Opposite sides with different divisions would silently give a coarse triangle mesh.
-        if any(len(kinds) != 1 or kinds[0] != 10 for ss in turn_s for s in ss
+        if any(len(kinds) != 1 or kinds[0] != 10 for s in structured
                for kinds in [gmsh.model.mesh.getElements(2, s)[0]]):
             raise RuntimeError("a conductor of the 2-D model could not be meshed with rectangles")
         gmsh.write(str(folder / "case.msh"))
         n = len(gmsh.model.mesh.getNodes()[0])
-        return Section(section, folder, turns, bodies, 1, 2, length, n)
+        return Section(section, folder, turns, bodies, 1, 2, 3 + len(turns), length, share, leg, bool(back), n)
     finally:
         gmsh.model.remove()
         if started:
             gmsh.finalize()
+
+
+def _polygon(points) -> int:
+    occ = gmsh.model.occ
+    p = [occ.addPoint(x, z, 0) for x, z in points]
+    return occ.addPlaneSurface([occ.addCurveLoop([occ.addLine(a, b) for a, b in zip(p, p[1:] + p[:1])])])
 
 
 def write_case(s: Section, folder, mu_r: float, sigma: float, frequency: float) -> None:
@@ -244,7 +336,9 @@ def write_case(s: Section, folder, mu_r: float, sigma: float, frequency: float) 
     metal = elmer.Material(sim, "conductor", {"Relative Permeability": "Real 1.0",
                                               **({"Electric Conductivity": f"Real {sigma:.9g}"} if harmonic else {})})
 
+    # The field files number the bodies in the order of this file; it must be the order of the mesh.
     def body(name, number, material, force=None):
+        assert number == len(sim.bodies) + 1
         b = elmer.Body(sim, name, [number])
         b.material, b.equation, b.body_force = material, equation, force
 
@@ -254,6 +348,8 @@ def write_case(s: Section, folder, mu_r: float, sigma: float, frequency: float) 
         length = f"{s.length * 1e-3:.12e}" if s.length else "(2*pi*tx(0))"
         source = f'Variable Coordinate 1, time\n    Real MATC "{sigma:.12e}/{length}*(abs(tx(1)-{k})<0.5)"'
         body(t.name, number, metal, elmer.BodyForce(sim, t.name, {"Current Density": source}))
+    if s.has_return:
+        body("return", s.back, elmer.Material(sim, "return", {"Relative Permeability": f"Real {RETURN_PERMEABILITY}"}))
     zero = {"Potential re": "Real 0.0", "Potential im": "Real 0.0"} if harmonic else {"Potential": "Real 0.0"}
     elmer.Boundary(sim, "outer", [1], zero)
     with contextlib.redirect_stdout(io.StringIO()):
@@ -333,7 +429,7 @@ def _points(a: dict[str, np.ndarray]) -> Points:
     body = np.zeros(len(xy), int)
     for (corner, n, _), q in zip(cells, parts):
         ids = q[1][:: len(n)]
-        for number in np.unique(ids):  # ascending: conductors have the largest numbers and win at shared nodes
+        for number in np.unique(ids):  # ascending: conductors have larger numbers than core and air and win at shared nodes
             nodes = np.unique(corner[ids == number])
             body[nodes] = np.maximum(body[nodes], number)
     return Points(x[:, 0], x[:, 1], np.concatenate([q[1] for q in parts]), np.concatenate([q[2] for q in parts]), cells,
@@ -354,7 +450,7 @@ def evaluate(s: Section, files, mu_r: float, sigma: float, frequency: float) -> 
     first = vtu.arrays(files[0])
     p = _points(first)
     n, w = len(files), 2 * math.pi * frequency
-    nu = np.where(p.body == s.core, 1 / (mu_r * MU0), 1 / MU0)
+    nu = np.where(p.body == s.core, 1 / mu_r, np.where(p.body == s.back, 1 / RETURN_PERMEABILITY, 1.0)) / MU0
     owner = np.stack([p.body == b for b in s.bodies])  # (turns, points)
     depth = np.full(p.x.shape, s.length * 1e-3) if s.length else 2 * math.pi * p.x
     weight = p.weight * depth
@@ -407,7 +503,7 @@ class Elmer2DOptions:
 def check(design: Design, common: RunOptions, options: Elmer2DOptions) -> None:
     """Raise what would stop the run later."""
     if not supported(design):
-        raise ValueError("the 2-D model covers E and EI cores with rectangular conductors")
+        raise ValueError(UNSUPPORTED)
     for program in ("ElmerGrid", "ElmerSolver"):
         runner.find(program, options.elmer)
 
@@ -433,30 +529,82 @@ def solve(design: Design, folder, common: RunOptions, options: Elmer2DOptions, l
         first = min(first, 1e3 / math.sqrt(math.pi * freqs[-1] * MU0 * sigma) / 4)
     sections = []
     for name in SECTIONS:
+        if name == "end" and sections[0].length is None and sections[0].share > 0.999:
+            break  # closed pot core
         s = build(design, name, folder / name, first)
         runner.convert_mesh(s.folder / "case.msh", options.elmer)
         log(f"{name} section: {s.nodes} nodes")
         sections.append(s)
-    matrices, checks = [], {}
+    matrices, checks, split = [], {}, []
+    # One section alone would have to stand for the whole turn.
+    whole = 1.0
+    if sections[0].length:
+        whole = np.mean([rules.turn_length(design, t) for t in turns]) / sections[0].length
     runs = [solve_section(s, [0.0, *freqs], material, sigma, options.elmer) for s in sections]
-    for window, end in zip(*runs):
-        f = window.frequency
-        m = circuit.TurnMatrix(f, window.r + end.r, window.l + end.l)
+    for results in zip(*runs):
+        f = results[0].frequency
+        m = circuit.TurnMatrix(f, sum(s.share * r.r for s, r in zip(sections, results)),
+                               sum(s.share * r.l for s, r in zip(sections, results)))
         matrices.append(m)
-        checks[f"{f:g} Hz"] = max(window.check, end.check)
+        checks[f"{f:g} Hz"] = max(r.check for r in results)
         if checks[f"{f:g} Hz"] > 1e-6:
             raise runner.ElmerError(f"{f:g} Hz: two evaluations of the winding currents differ")
         z = circuit.equal_sharing(m.z if f else m.l, parts)
         l, r = (z.imag / (2 * math.pi * f), z.real) if f else (z, circuit.equal_sharing(m.r, parts))
         log(f"{f:g} Hz: " + ", ".join(f"L_{n} = {l[i, i]:.5g} H, R_{n} = {r[i, i]:.4g} ohm" for i, n in enumerate(names)))
-        if options.pictures and len(parts) > 1:
-            current = np.array([1.0, -z[1, 0] / z[1, 1]] + [0.0] * (len(parts) - 2))
-            picture([(sections[0], window), (sections[1], end)], circuit.turn_currents(parts, len(turns), current), sigma,
-                    f"{names[0]} 1 A peak, {names[1]} shorted, {'DC' if f == 0 else format_frequency(f)}",
-                    folder / f"current_{f:.0f}Hz.png")
+        if len(parts) > 1:
+            current = cuts.shorted(m, parts, len(turns))
+            shares = {TITLES[s.name]: turn_loss(s, r, current, sigma) for s, r in zip(sections, results)}
+            energy = {TITLES[s.name]: s.share * (current.conj() @ r.l @ current).real for s, r in zip(sections, results)}
+            split.append(cuts.entry(f, shares, energy))
+            split[-1]["window_section_only"] = {
+                k: v for k, v in terminal_row(names, parts, results[0], whole).items() if k != "frequency_Hz"}
+            cuts.save(folder / f"cuts_{f:.0f}Hz.npz",
+                      {s.name: section_cut(s, r, current) for s, r in zip(sections, results)})
+            if options.pictures:
+                picture(list(zip(sections, results)), current, sigma,
+                        f"{names[0]} 1 A peak, {names[1]} shorted, {'DC' if f == 0 else format_frequency(f)}",
+                        folder / f"current_{f:.0f}Hz.png")
     details = {"model": {"sections": {s.name: s.nodes for s in sections}, "surface_element_mm": first},
-               "current_check": checks}
+               "current_check": checks, "inside_and_outside": split}
     return Result("elmer2d", design, [t.name for t in turns], names, parts, matrices, notes, details)
+
+
+def turn_loss(s: Section, r: SectionResult, currents, sigma: float) -> np.ndarray:
+    """2 x loss of every turn in this section, W, for given peak currents."""
+    p, w = r.points, 2 * math.pi * r.frequency
+    v, a = r.drive @ currents, currents @ r.a
+    applied = (np.full(p.x.shape, 1 / (s.length * 1e-3)) if s.length
+               else p.values(1 / (2 * math.pi * np.maximum(p.xy[:, 0], 1e-9))))
+    depth = s.length * 1e-3 if s.length else 2 * math.pi * p.x
+    induced, out = 1j * w * p.values(a), []
+    for k, b in enumerate(s.bodies):
+        on = p.body == b
+        e = v[k] * applied[on] - induced[on]
+        out.append(s.share * sigma * float((np.abs(e) ** 2 * (p.weight * depth)[on]).sum()))
+    return np.array(out)
+
+
+def terminal_row(names, parts, m: circuit.TurnMatrix, factor: float) -> dict:
+    """Terminal quantities of ``factor`` times one section."""
+    scaled = circuit.TurnMatrix(m.frequency, factor * m.r, factor * m.l)
+    return terminal_table(Result("", None, [], names, parts, [scaled]))[0]
+
+
+def section_cut(s: Section, r: SectionResult, currents) -> cuts.Cut:
+    """|B| of the section, one value per element."""
+    b = np.linalg.norm(r.points.flux_density(currents @ r.a, ring=s.length is None), axis=1)
+    points, kind, value, at = [], [], [], 0
+    for corner, n, _ in r.points.cells:
+        many = len(corner) * len(n)
+        mean, body = b[at:at + many].reshape(-1, len(n)).mean(axis=1), r.points.body[at:at + many:len(n)]
+        at += many
+        corners = [(0, 1, 2)] if n.shape[1] == 6 else [(0, 1, 2), (0, 2, 3)]
+        for t in corners:
+            points.append(r.points.xy[corner[:, t]] * 1e3 - [s.leg, 0])
+            value.append(mean)
+            kind.append(np.where(body == s.air, cuts.AIR, np.where(np.isin(body, s.bodies), cuts.CONDUCTOR, cuts.CORE)))
+    return cuts.Cut(np.concatenate(points), np.concatenate(kind), np.concatenate(value))
 
 
 def picture(results, currents, sigma: float, title: str, path) -> None:
@@ -468,6 +616,7 @@ def picture(results, currents, sigma: float, title: str, path) -> None:
     from matplotlib.tri import Triangulation
 
     fig, axes = plt.subplots(len(results), 1, figsize=(9, 5.6), layout="constrained")
+    axes = np.atleast_1d(axes)
     drawn, top = [], 0.0
     for ax, (s, r) in zip(axes, results):
         w = 2 * math.pi * r.frequency
@@ -496,7 +645,7 @@ def picture(results, currents, sigma: float, title: str, path) -> None:
         ax.tricontour(Triangulation(xy[:, 0], xy[:, 1], triangles[near]), flux,
                       levels=np.linspace(seen.min(), seen.max(), 26)[1:-1], colors="0.55", linewidths=0.5)
         ax.set(xlim=(lo[0], hi[0]), ylim=(lo[1], hi[1]), aspect="equal", ylabel="z, mm",
-               title="inside the core window" if s.name == "window" else "end turns, as a ring")
+               title=TITLES[s.name])
         ax.title.set_fontsize(10)
     axes[-1].set_xlabel("x, mm")
     for ax, triangulation, level in drawn:

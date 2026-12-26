@@ -62,6 +62,8 @@ class Solution(TurnMatrix):
     check: float = 0.0  # relative mismatch of the two current evaluations
     unit_e: np.ndarray | None = field(default=None, repr=False)  # static only
     surface: bool = False  # the current density is the one at the conductor surface
+    skin: _Skin | None = field(default=None, repr=False)  # with surface impedance only
+    surface_e: np.ndarray | None = field(default=None, repr=False)  # (turns, triangles, corners, 3): V/m per ampere
 
 
 def _geometry(mesh: MeshInfo, first: vtu.ElementFields, mu_r: float):
@@ -209,7 +211,8 @@ def harmonic_skin(files, mesh: MeshInfo, mu_r: float, sigma: float, frequency: f
             j[m, :, :, k] = nodal[cells[cond]]
     unit = Fields(first.points, first.body, volume,
                   np.tensordot(z_sector.T, b, axes=1), np.tensordot(z_sector.T, j, axes=1), cond)
-    return Solution(frequency, z.real, z.imag / w, unit, check, surface=True)
+    return Solution(frequency, z.real, z.imag / w, unit, check, surface=True, skin=s,
+                    surface_e=np.tensordot(z_sector.T, e, axes=1))
 
 
 def superpose(m: Solution, currents) -> tuple[np.ndarray, np.ndarray]:
