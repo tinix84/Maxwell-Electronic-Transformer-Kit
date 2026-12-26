@@ -1,0 +1,19 @@
+CoreDimensions	E	8	%Number of data sheet dimensions of each core type in CoreData.tab
+CoreDimensions	EI	8
+CoreDimensions	EC	6
+CoreDimensions	EFD	8
+CoreDimensions	EP	7
+CoreDimensions	EQ	6
+CoreDimensions	ER	7
+CoreDimensions	ETD	6
+CoreDimensions	P	8
+CoreDimensions	PT	8
+CoreDimensions	PH	8
+CoreDimensions	PQ	8
+CoreDimensions	RM	8
+CoreDimensions	U	5
+CoreDimensions	UI	8
+CoilConductivity	copper	5.8e7	%S/m, both solvers (value of the Maxwell library, 20 degC)
+CoilConductivity	aluminum	3.8e7	%S/m
+Model	RegionPaddingPercent	50	%Air around the model on each side, percent of its size
+Model	MeshLengthDivisor	20	%Element size limit = largest core dimension / this value

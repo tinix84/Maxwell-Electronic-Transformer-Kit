@@ -494,7 +494,7 @@ class UDMExtension(IUDMExtension):
         
         return
         
-    def CreateSingleTurn2(self,PathX,PathY,PathZ,ProfTyp,ProfAX,ProfZ,ZPos,LayNum,TurnNum,FRad,funcLib):
+    def CreateSingleTurn2(self,PathX,PathY,PathZ,ProfTyp,ProfAX,ProfZ,ZPos,LayNum,TurnNum,FRad,SAng,funcLib):
         
         arrayOfSegmentDefinition = []
         NumSegs = int(360/SAng)

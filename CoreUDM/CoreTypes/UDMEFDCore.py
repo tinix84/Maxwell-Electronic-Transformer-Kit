@@ -343,7 +343,7 @@ class UDMExtension(IUDMExtension):
             
         return       
  
-    def DrawWdg(self,DimD2,DimD3,DimD5,DimD6,DimD7,DimD8,funcLib):
+    def DrawWdg(self,DimD2,DimD3,DimD5,DimD6,DimD7,DimD8,SAng,funcLib):
         MNumLayers = self._GetParamValueByName('No. of Layers')
         MLSpacing = self._GetParamValueByName('Layer Spacing')
         MTopMargin = self._GetParamValueByName('Top Margin')
@@ -491,7 +491,7 @@ class UDMExtension(IUDMExtension):
         
         return
         
-    def CreateSingleTurn2(self,PathX,PathY,PathZ,ProfTyp,ProfAX,ProfZ,ZPos,LayNum,TurnNum,FRad,Offset,funcLib):
+    def CreateSingleTurn2(self,PathX,PathY,PathZ,ProfTyp,ProfAX,ProfZ,ZPos,LayNum,TurnNum,FRad,Offset,SAng,funcLib):
         
         arrayOfSegmentDefinition = []
         NumSegs = int(360/SAng)

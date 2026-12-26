@@ -7,9 +7,19 @@ class CoreData:
     def _init_(self):
         pass
 
+    def GetCoreShapes(self):
+        # Number of dimensions of each core type; the table is shared with the etk package.
+        InFile = open(os.path.join(ScriptPath, "CommonSettings.tab"), "r")
+        InCoreShapes = {}
+        for EL in InFile.read().replace("\r", "").split("\n"):
+            InParams = EL.split("\t")
+            if InParams[0] == "CoreDimensions":
+                InCoreShapes[InParams[1]] = int(InParams[2])
+        InFile.close()
+        return InCoreShapes
+
     def GetCoreData(self):
-        InCoreShapes = {"E": 8, "EI": 8, "EC": 6, "EFD": 8, "EP": 7, "EQ": 6, "ER": 7, "ETD": 6, "P": 8, "PT": 8,
-                        "PH": 8, "PQ": 8, "RM": 8, "U": 5, "UI": 8}
+        InCoreShapes = self.GetCoreShapes()
         InFile = open(os.path.join(ScriptPath, "CoreData.tab"), "r")
         FinalCoreDict = {}
         InRead = InFile.read().split("\n")
